@@ -26,15 +26,47 @@ function ns.CategoryOf(record)
   return ns.CATEGORY[record.kind] or ns.UNKNOWN_CATEGORY
 end
 
--- The character an entry belongs to, with the realm when the entry has one,
--- so that two characters with one name are kept apart.
+-- The surnames the record holds for each first name. Worked out again when
+-- the record changes, which is when ns.Records gives a new list.
+local surnames, surnamesFrom
+
+local function Surnames()
+  local records = ns.Records()
+  if surnamesFrom ~= records then
+    surnames, surnamesFrom = {}, records
+    for _, record in ipairs(records) do
+      if type(record.char) == "string" and type(record.surname) == "string" then
+        local known = surnames[record.char] or { seen = {}, count = 0 }
+        surnames[record.char] = known
+        if not known.seen[record.surname] then
+          known.seen[record.surname], known.count, known.only = true, known.count + 1, record.surname
+        end
+      end
+    end
+  end
+  return surnames
+end
+
+-- The character an entry belongs to: its name, its surname, and its realm
+-- when the entry has one, so that two characters with one name are kept
+-- apart. An entry recorded before surnames were kept has none. It is taken
+-- to be the one character the record knows by that first name, and is named
+-- by the first name alone when the record knows two.
 function ns.Character(record)
   if type(record.char) ~= "string" then
     return "Unknown character"
   end
-  -- The game can give an empty realm name, as it did on Forever.
+  local name, surname = record.char, record.surname
+  if type(surname) ~= "string" then
+    local known = Surnames()[name]
+    surname = known and known.count == 1 and known.only or nil
+  end
+  if surname then
+    name = name .. " " .. surname
+  end
+  -- The game can give an empty realm name, as it does on Forever.
   local realm = record.realm
-  return type(realm) == "string" and realm ~= "" and record.char .. "-" .. realm or record.char
+  return type(realm) == "string" and realm ~= "" and name .. "-" .. realm or name
 end
 
 -- When an entry was recorded, in the format given.

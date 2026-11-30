@@ -55,6 +55,10 @@ function ns.Record(kind, fields)
   fields.kind = kind
   fields.time = time()
   fields.char = UnitName("player")
+  -- On Forever a character has a surname, and two characters can share a
+  -- first name. The game gives it where other clients give the realm.
+  local _, surname = UnitFullName("player")
+  fields.surname = type(surname) == "string" and surname ~= "" and surname or nil
   fields.realm = GetRealmName()
   fields.ruleset = ns.Ruleset()
   fields.faction = UnitFactionGroup("player")

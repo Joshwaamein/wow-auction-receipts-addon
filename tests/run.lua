@@ -121,6 +121,9 @@ function GetTradeTargetItemLink(slot) return trade.received[slot] and trade.rece
 function GetTradePlayerItemInfo(slot) return "name", "icon", trade.given[slot].count end
 function GetTradeTargetItemInfo(slot) return "name", "icon", trade.received[slot].count end
 function GetRealmName() return "Realm" end
+-- On Forever the second value is the character's surname. None unless a check sets one.
+local surname
+function UnitFullName() return "Tester", surname end
 function UnitFactionGroup() return "Alliance" end
 
 -- The rule numbers are the ones in the Forever client's Enum.GameRule.
@@ -2194,6 +2197,35 @@ do
     not drawn.shown and panel.strings[2]:GetText():find("repaired gear for 0g 0s 7c", 1, true) ~= nil)
   check("nothing failed while charting", #reported == 0)
   time = os.time
+end
+
+-- Surnames. On Forever two characters can share a first name, and the game
+-- gives an empty realm.
+do
+  local realmName = GetRealmName
+  GetRealmName = function() return "" end
+  surname = "Stone"
+  load_addon({ records = { { kind = "repair", time = 1764000000, char = "Tester", realm = "", cost = 100 } } })
+  fire("ADDON_LOADED", ADDON)
+  ns.Record("repair", { cost = 200 })
+  local all = ns.Records()
+  check("an entry is stamped with the character's surname", #all == 2 and all[2].surname == "Stone")
+  check("a character is named with its surname, and an empty realm adds nothing",
+    ns.Character(all[2]) == "Tester Stone")
+  check("an older entry with no surname is taken to be the one character known by that first name",
+    all[1].surname == nil and ns.Character(all[1]) == "Tester Stone" and #ns.Characters(all) == 1)
+  surname = "Brook"
+  ns.Record("repair", { cost = 300 })
+  all = ns.Records()
+  local known = ns.Characters(all)
+  check("with two surnames known for a first name, an older entry is named by its first name alone",
+    ns.Character(all[1]) == "Tester" and #known == 3 and known[2] == "Tester Brook" and known[3] == "Tester Stone")
+  check("entries can be picked for one of the two", #ns.Select(all, { char = "Tester Brook" }) == 1)
+  surname = nil
+  ns.Record("repair", { cost = 400 })
+  check("when the game gives no surname none is kept", ns.Records()[4].surname == nil)
+  check("nothing failed with surnames", #reported == 0)
+  GetRealmName = realmName
 end
 
 io.write(failures == 0 and "all checks passed\n" or (failures .. " checks failed\n"))

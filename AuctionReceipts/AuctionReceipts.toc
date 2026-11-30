@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## Title: AuctionReceipts
 ## Notes: Records what your characters earn and spend: auctions, vendors, quests, trades, mail and more.
-## Version: 0.7.0
+## Version: 0.8.0
 ## Author: Joshwaamein
 ## X-License: MIT
 ## IconTexture: Interface\Icons\INV_Misc_Coin_01

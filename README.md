@@ -7,7 +7,7 @@ give you, and your trades and mail with other players. A window shows the
 record with filters, profit and loss, and a CSV export, and item tooltips show
 what an item last sold and was bought for. It needs no other addon.
 
-Status: version 0.7.0. The tests pass. Twelve kinds of entry have been
+Status: version 0.8.0. The tests pass. Twelve kinds of entry have been
 recorded in the game: `repair`, `training`, `post`, `sell`, `buy`, `expired`,
 `flight`, `loot`, `quest`, `vendorSell`, `vendorBuy` and `mailSent`. Packed
 text the game saved decodes outside it. The amounts have not been compared
@@ -273,7 +273,18 @@ What the addon cannot control:
   limit would need one session to record tens of thousands of entries, or
   packing to fail in the game at every load. How long the game takes to
   unpack a large record at load has not been measured.
-- Nothing copies the file elsewhere. Back up the `WTF` folder yourself.
+- The game copies the file nowhere else. `tools/Backup-AuctionReceipts.ps1`
+  copies it into a new dated folder each time you run it, and does nothing
+  when the record has not changed since the last backup:
+
+  ```powershell
+  .\tools\Backup-AuctionReceipts.ps1 -GameFolder "<game folder>"
+  ```
+
+  Backups go to `AuctionReceipts backups` in your Documents folder unless
+  `-To` names another place, and `-Keep 60` removes all but the newest 60.
+  It runs only when you run it. To restore, close the game and copy a
+  backed-up `AuctionReceipts.lua` over the one in `SavedVariables`.
 
 Every entry has:
 
@@ -282,6 +293,7 @@ Every entry has:
 | `kind` | One of the kinds above |
 | `time` | Unix time the entry was recorded |
 | `char` | Character name |
+| `surname` | The character's surname. On Forever the game gives one where other clients give a realm. Absent on entries recorded before version 0.8.0, and where the game gives none |
 | `realm` | What the game reports as the realm name. It can be empty on Forever |
 | `ruleset` | `PvE`, `PvP`, `RP`, `RPPvP` or `HC`. Auctionator and Journalator use this to tell Forever markets apart |
 | `faction` | `Alliance` or `Horde` |
@@ -327,10 +339,11 @@ inside `char`. Lists in that format are not converted. A `trades` list found
 in a saved file is left where it is.
 
 The window's character menu and its totals by character name a character as
-`char-realm`, so two characters with one name are kept apart. An entry with
-no realm, or an empty one, is named by `char` alone, so where the game gives
-no realm two characters with one name are not told apart. The CSV's
-`character` column is `char`.
+its name and surname, with `-realm` added when the entry has a realm, so two
+characters with one first name are kept apart. An entry recorded before
+surnames were kept is taken to be the one character the record knows by that
+first name. If the record knows two, such an entry is listed under the first
+name alone. The CSV's `character` column is `char`.
 
 ## Installing and updating
 
@@ -365,7 +378,7 @@ docker run --rm -v "$PWD":/src:ro auction-receipts-tests
 This runs luacheck 1.2.0 and `tests/run.lua` on Lua 5.1, the version the game
 uses, against a stand-in for the game's mail, item, auction, flight, repair,
 trade, vendor, trainer, quest, loot, token, frame, menu and tooltip
-functions. 290 checks at version 0.7.0. The checks on the charts cover which
+functions. 297 checks at version 0.8.0. The checks on the charts cover which
 bars are drawn, their colours and their heights against each other, not how
 the chart looks. The stand-ins for the tab and minimap
 libraries only keep what the addon hands them, so the checks do not cover the

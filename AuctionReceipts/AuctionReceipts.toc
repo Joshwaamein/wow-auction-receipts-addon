@@ -1,0 +1,33 @@
+## Interface: 16001
+## Title: AuctionReceipts
+## Notes: Records what your characters earn and spend: auctions, vendors, quests, trades, mail and more.
+## Version: 0.7.0
+## Author: Joshwaamein
+## X-License: MIT
+## IconTexture: Interface\Icons\INV_Misc_Coin_01
+## AddonCompartmentFunc: AuctionReceipts_OnAddonCompartmentClick
+## SavedVariables: AuctionReceiptsDB
+
+Libs\LibStub.lua
+Libs\CallbackHandler-1.0.lua
+Libs\LibDataBroker-1.1.lua
+Libs\LibDBIcon-1.0.lua
+Libs\LibAHTab.lua
+Core.lua
+Archive.lua
+Ledger.lua
+AuctionMail.lua
+AuctionPosting.lua
+Flights.lua
+Repairs.lua
+Trades.lua
+PlayerMail.lua
+Vendors.lua
+Training.lua
+Quests.lua
+Loot.lua
+Tokens.lua
+Chat.lua
+Report.lua
+Tooltip.lua
+Window.lua

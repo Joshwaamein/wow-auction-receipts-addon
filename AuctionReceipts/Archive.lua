@@ -16,7 +16,8 @@ local UNDATED = "undated"
 -- The entries read from each month's text, and the months whose text could
 -- not be read.
 local lists, unread = {}, {}
--- Every entry, oldest first, and what it was put together from.
+-- Every entry, those with no time first and then oldest first, and what it
+-- was put together from.
 local all, allRevision, allWaiting
 local revision = 0
 
@@ -89,6 +90,61 @@ local function Complain(message, ...)
   geterrorhandler()("AuctionReceipts: " .. message:format(...))
 end
 
+-- Adds value to the saved list of things set aside for the player to look at.
+local function SetAside(value)
+  local saved = AuctionReceiptsDB
+  if type(saved.setAside) ~= "table" then
+    saved.setAside = { saved.setAside }
+  end
+  table.insert(saved.setAside, value)
+end
+
+-- How many places a list has, counted from the first up to the first gap.
+local function Places(list)
+  local places = 0
+  for _ in ipairs(list) do
+    places = places + 1
+  end
+  return places
+end
+
+-- What reading list from its first place to its first gap leaves behind:
+-- whatever sits past the gap, in order, then whatever is under a key that
+-- is not a place in a list.
+local function Strays(list)
+  local places, numbered, strays = Places(list), {}, {}
+  for key in pairs(list) do
+    if type(key) == "number" and (key < 1 or key > places or key % 1 ~= 0) then
+      table.insert(numbered, key)
+    end
+  end
+  table.sort(numbered)
+  for _, key in ipairs(numbered) do
+    table.insert(strays, list[key])
+  end
+  for key, value in pairs(list) do
+    if type(key) ~= "number" then
+      table.insert(strays, value)
+    end
+  end
+  return strays
+end
+
+-- Puts a rebuilt list in place of the plain list. A rebuild reads the list
+-- up to its first gap, so what a damaged or hand-edited list holds beyond
+-- that is set aside first and not lost.
+local function ReplacePlainList(rebuilt)
+  local saved = AuctionReceiptsDB
+  local strays = Strays(saved.records)
+  for _, value in ipairs(strays) do
+    SetAside(value)
+  end
+  saved.records = rebuilt
+  if #strays > 0 then
+    Complain("%d things in the plain list were out of place and have been set aside.", #strays)
+  end
+end
+
 -- Moves the entries waiting in the plain list into the text of their months.
 local function Fold()
   local saved = AuctionReceiptsDB
@@ -122,11 +178,28 @@ local function Fold()
   for month, text in pairs(texts) do
     saved.months[month], lists[month] = text, grown[month]
   end
-  saved.records = waiting
+  ReplacePlainList(waiting)
   revision = revision + 1
   if #waiting > 0 then
     Complain("%d entries could not be packed and stay in the plain list.", #waiting)
   end
+end
+
+-- Whether what a month's text unpacked to is a list of entries and nothing
+-- else: a table in every place from the first on, with no gap and nothing
+-- under any other key. Only such a list can be copied whole and written back.
+local function IsCleanList(list)
+  if type(list) ~= "table" then
+    return false
+  end
+  local held = 0
+  for _, value in pairs(list) do
+    if type(value) ~= "table" then
+      return false
+    end
+    held = held + 1
+  end
+  return held == Places(list)
 end
 
 -- Reads the saved months, then folds in what was waiting. Run once the
@@ -137,14 +210,13 @@ function ns.LoadArchive()
   revision = revision + 1
   if type(saved.months) ~= "table" then
     if saved.months ~= nil then
-      saved.setAside = type(saved.setAside) == "table" and saved.setAside or { saved.setAside }
-      table.insert(saved.setAside, saved.months)
+      SetAside(saved.months)
     end
     saved.months = {}
   end
   for month, text in pairs(saved.months) do
     local list = CanPack() and type(text) == "string" and Try(Unpack, text)
-    if type(list) == "table" then
+    if IsCleanList(list) then
       lists[month] = list
     else
       unread[month] = true
@@ -154,30 +226,69 @@ function ns.LoadArchive()
   Fold()
 end
 
--- Every entry in the record, oldest first: the months in order, then what
--- is waiting in the plain list. The list returned is for reading only, and
--- a new one is made whenever the record changes.
-function ns.Records()
-  local waiting = AuctionReceiptsDB.records
-  if all and allRevision == revision and allWaiting == #waiting then
-    return all
-  end
+local function HasTime(record)
+  return type(record.time) == "number"
+end
+
+-- Every entry, put together afresh. An entry with no time cannot be placed
+-- among the others and must not pass for the newest, so those come first.
+local function Gather(waiting)
   local months = {}
   for month in pairs(lists) do
     table.insert(months, month)
   end
   table.sort(months)
-  all = {}
+  local gathered, timed = {}, {}
+  local function Place(record)
+    table.insert(HasTime(record) and timed or gathered, record)
+  end
   for _, month in ipairs(months) do
     for _, record in ipairs(lists[month]) do
-      table.insert(all, record)
+      Place(record)
     end
   end
   for _, record in ipairs(waiting) do
     -- Something in the list that is not an entry stays saved and is not shown.
     if type(record) == "table" then
-      table.insert(all, record)
+      Place(record)
     end
+  end
+  for _, record in ipairs(timed) do
+    table.insert(gathered, record)
+  end
+  return gathered
+end
+
+-- Puts the entries that have joined the plain list since the last look on
+-- the end of the list already made. False, with nothing added, when one of
+-- them has no time and so belongs at the front.
+local function Extend(waiting)
+  local added = {}
+  for index = allWaiting + 1, #waiting do
+    local record = waiting[index]
+    if type(record) == "table" then
+      if not HasTime(record) then
+        return false
+      end
+      table.insert(added, record)
+    end
+  end
+  for _, record in ipairs(added) do
+    table.insert(all, record)
+  end
+  return true
+end
+
+-- Every entry in the record: those with no time, then the rest oldest first,
+-- the months in order and then what is waiting in the plain list. The list
+-- returned is for reading only. Entries recorded since it was made are put
+-- on its end, so that what was worked out from it need only take in the new
+-- ones. After any other change to the record a new list is made.
+function ns.Records()
+  local waiting = AuctionReceiptsDB.records
+  local onlyGrown = all and allRevision == revision and #waiting >= allWaiting
+  if not (onlyGrown and Extend(waiting)) then
+    all = Gather(waiting)
   end
   allRevision, allWaiting = revision, #waiting
   return all
@@ -193,13 +304,17 @@ function ns.Delete(entries)
     going[record] = true
   end
   local function Without(list)
-    local left = {}
+    -- Counted one by one: the length of a list with a gap is not to be
+    -- trusted.
+    local left, removed = {}, 0
     for _, record in ipairs(list) do
-      if not going[record] then
+      if going[record] then
+        removed = removed + 1
+      else
         table.insert(left, record)
       end
     end
-    return left, #list - #left
+    return left, removed
   end
 
   local shrunk, texts, gone = {}, {}, 0
@@ -222,7 +337,7 @@ function ns.Delete(entries)
       saved.months[month], lists[month] = nil, nil
     end
   end
-  saved.records = waiting
+  ReplacePlainList(waiting)
   revision = revision + 1
   return gone + removed
 end

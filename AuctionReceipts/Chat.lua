@@ -1,6 +1,6 @@
--- The /ahr command opens the window. With a number, as in /ahr 25, it lists
--- that many of the latest entries in chat instead. This file also holds the
--- words that describe an entry.
+-- The /ahr command opens the window. With a whole number from 1 to 200, as
+-- in /ahr 25, it lists that many of the latest entries in chat instead. This
+-- file also holds the words that describe an entry.
 
 local _, ns = ...
 
@@ -113,6 +113,20 @@ function ns.Line(record, separator)
     ns.Describe(record) }, separator)
 end
 
+-- The most entries /ahr with a number lists. Each is a line of chat, and a
+-- number such as a thousand million would print the whole record there.
+local MOST_LISTED = 200
+
+-- The number of entries asked for: a whole number from 1 up, written in
+-- digits alone. Nil for anything else, with the digits as they were typed.
+local function Asked(message)
+  local digits = message:match("^%s*(%d+)%s*$")
+  local asked = digits and tonumber(digits)
+  if asked and asked >= 1 then
+    return asked, digits
+  end
+end
+
 SLASH_AUCTIONRECEIPTS1 = "/ahr"
 SlashCmdList.AUCTIONRECEIPTS = function(message)
   -- /ahr delete asks before deleting the entries the window is showing.
@@ -120,13 +134,18 @@ SlashCmdList.AUCTIONRECEIPTS = function(message)
     ns.AskDelete()
     return
   end
-  local shown = tonumber(message)
+  local shown, digits = Asked(message)
   if not shown then
     ns.ToggleWindow()
     return
   end
+  if shown > MOST_LISTED then
+    -- The number is shown as it was typed. It may be too big to print as one.
+    print(("AuctionReceipts: %s is more than chat can list at once, so only the last %d entries are listed.")
+      :format(digits, MOST_LISTED))
+    shown = MOST_LISTED
+  end
   local records = ns.Records()
-  shown = math.floor(shown)
   print(("AuctionReceipts: %d entries recorded"):format(#records))
   for index = math.max(1, #records - shown + 1), #records do
     print(ns.Line(records[index], " "))

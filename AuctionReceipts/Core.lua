@@ -104,8 +104,8 @@ frame:SetScript("OnEvent", function(self, event, ...)
   elseif ... == addonName then
     -- Saved data only exists from this point, so nothing listens before it.
     -- Nothing already saved is thrown away here. Whatever is found where
-    -- the record or its list of entries should be, and is not one, is added
-    -- to the setAside list for the player to look at.
+    -- the record, its list of entries or its choices should be, and is not
+    -- one, is added to the setAside list for the player to look at.
     local stray = {}
     if type(AuctionReceiptsDB) ~= "table" then
       table.insert(stray, AuctionReceiptsDB)
@@ -116,6 +116,12 @@ frame:SetScript("OnEvent", function(self, event, ...)
       table.insert(stray, saved.records)
       saved.records = {}
     end
+    -- A record saved before there were choices to keep has none, and there
+    -- is then nothing to set aside.
+    if type(saved.options) ~= "table" then
+      table.insert(stray, saved.options)
+      saved.options = {}
+    end
     if #stray > 0 then
       if type(saved.setAside) ~= "table" then
         saved.setAside = { saved.setAside }
@@ -123,10 +129,6 @@ frame:SetScript("OnEvent", function(self, event, ...)
       for _, value in ipairs(stray) do
         table.insert(saved.setAside, value)
       end
-    end
-    -- A record saved before there were choices to keep has none.
-    if type(saved.options) ~= "table" then
-      saved.options = {}
     end
     -- Reads the months kept as packed text. A failure there leaves what is
     -- saved alone, and must not stop the recorders being set up below.

@@ -267,6 +267,10 @@ end
 -- Asks, then deletes the entries the window is limited to. They are the
 -- entries behind every view, so the totals views delete what they add up.
 local function Delete()
+  -- The panel may have been open a long while, and the question names the
+  -- period, character, category and search. Filling the panel in again makes
+  -- the entries on show the ones those pick at this moment.
+  Refresh()
   -- The entries on show now are the ones that go, whatever is recorded
   -- while the question is on screen.
   local going = entries

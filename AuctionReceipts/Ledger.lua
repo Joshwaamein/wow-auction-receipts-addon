@@ -26,24 +26,27 @@ function ns.CategoryOf(record)
   return ns.CATEGORY[record.kind] or ns.UNKNOWN_CATEGORY
 end
 
--- The surnames the record holds for each first name. Worked out again when
--- the record changes, which is when ns.Records gives a new list.
-local surnames, surnamesFrom
+-- The surnames the record holds for each first name, and how much of the
+-- record they were read from. ns.Records puts new entries on the end of the
+-- list it gave before, so only those are read. A new list is read whole.
+local surnames, surnamesFrom, surnamesCount
 
 local function Surnames()
   local records = ns.Records()
   if surnamesFrom ~= records then
-    surnames, surnamesFrom = {}, records
-    for _, record in ipairs(records) do
-      if type(record.char) == "string" and type(record.surname) == "string" then
-        local known = surnames[record.char] or { seen = {}, count = 0 }
-        surnames[record.char] = known
-        if not known.seen[record.surname] then
-          known.seen[record.surname], known.count, known.only = true, known.count + 1, record.surname
-        end
+    surnames, surnamesFrom, surnamesCount = {}, records, 0
+  end
+  for index = surnamesCount + 1, #records do
+    local record = records[index]
+    if type(record.char) == "string" and type(record.surname) == "string" then
+      local known = surnames[record.char] or { seen = {}, count = 0 }
+      surnames[record.char] = known
+      if not known.seen[record.surname] then
+        known.seen[record.surname], known.count, known.only = true, known.count + 1, record.surname
       end
     end
   end
+  surnamesCount = #records
   return surnames
 end
 
@@ -222,11 +225,45 @@ end
 
 local function AddPrice(side, record)
   local count = tonumber(record.count) or 1
+  -- A count below 1, or one that is not a number at all, would make the
+  -- price for one infinite or not a number. Such an entry counts as one item.
+  if count ~= count or count < 1 then
+    count = 1
+  end
   local each = record.price / count
   side.count, side.total = side.count + count, side.total + record.price
-  -- Entries are oldest first, so the last one seen is the latest.
-  side.last = each
+  -- The latest is the entry with the latest time, wherever it is listed. An
+  -- entry with no time counts as older than any that has one. Of two as old
+  -- as each other, the one listed later is the latest.
+  local at = type(record.time) == "number" and record.time or -math.huge
+  if not side.lastAt or at >= side.lastAt then
+    side.last, side.lastAt = each, at
+  end
   side.min, side.max = math.min(side.min or each, each), math.max(side.max or each, each)
+end
+
+-- Adds one entry to the tally in items. With a ruleset given, an entry made
+-- under another is left out.
+local function AddToTally(items, record, ruleset)
+  local kind = record.kind
+  local counts = kind == "buy" or kind == "sell" or kind == "expired" or kind == "cancelled"
+  -- A sale or purchase with no price, or an entry with no item name, has
+  -- nothing to add here.
+  local priced = (kind ~= "buy" and kind ~= "sell") or type(record.price) == "number"
+  local named = type(record.item) == "string"
+  if not (counts and priced and named and (not ruleset or record.ruleset == ruleset)) then
+    return
+  end
+  local stats = items[record.item]
+    or { sold = { count = 0, total = 0 }, bought = { count = 0, total = 0 }, failed = 0 }
+  items[record.item] = stats
+  if kind == "sell" then
+    AddPrice(stats.sold, record)
+  elseif kind == "buy" then
+    AddPrice(stats.bought, record)
+  else
+    stats.failed = stats.failed + (tonumber(record.count) or 1)
+  end
 end
 
 -- What each item in entries did at the auction house, by item name: how many
@@ -236,38 +273,27 @@ end
 function ns.Tally(entries, ruleset)
   local items = {}
   for _, record in ipairs(entries) do
-    local kind = record.kind
-    local counts = kind == "buy" or kind == "sell" or kind == "expired" or kind == "cancelled"
-    -- A sale or purchase with no price, or an entry with no item name, has
-    -- nothing to add here.
-    local priced = (kind ~= "buy" and kind ~= "sell") or type(record.price) == "number"
-    local named = type(record.item) == "string"
-    if counts and priced and named and (not ruleset or record.ruleset == ruleset) then
-      local stats = items[record.item]
-        or { sold = { count = 0, total = 0 }, bought = { count = 0, total = 0 }, failed = 0 }
-      items[record.item] = stats
-      if kind == "sell" then
-        AddPrice(stats.sold, record)
-      elseif kind == "buy" then
-        AddPrice(stats.bought, record)
-      else
-        stats.failed = stats.failed + (tonumber(record.count) or 1)
-      end
-    end
+    AddToTally(items, record, ruleset)
   end
   return items
 end
 
-local tallied, talliedFrom
+local tallied, talliedFrom, talliedCount
 
 -- The tally of the whole record under this character's ruleset, which item
--- tooltips read. Worked out again only when the record has changed, which
--- is when ns.Records gives a new list.
+-- tooltips read. ns.Records puts new entries on the end of the list it gave
+-- before, so only those are added to the tally already made. It is worked
+-- out afresh only when ns.Records gives a new list.
 function ns.ItemStats()
   local records = ns.Records()
   if talliedFrom ~= records then
-    tallied, talliedFrom = ns.Tally(records, ns.Ruleset()), records
+    tallied, talliedFrom, talliedCount = {}, records, 0
   end
+  local ruleset = ns.Ruleset()
+  for index = talliedCount + 1, #records do
+    AddToTally(tallied, records[index], ruleset)
+  end
+  talliedCount = #records
   return tallied
 end
 
@@ -283,9 +309,22 @@ local COLUMNS = {
   "description",
 }
 
+-- The characters a spreadsheet takes as the start of a formula.
+local FORMULA_START = "^[=+%-@]"
+
 local function Cell(value)
-  local text = value == nil and "" or tostring(value)
-  if text:find('[",\n]') then
+  if value == nil then
+    return ""
+  end
+  local text = tostring(value)
+  -- A number is written as it is. Text that a spreadsheet would work out as
+  -- a formula gets an apostrophe in front, which makes it plain text there.
+  -- Such text can be a name the player typed, as with a mail's recipient.
+  if type(value) ~= "number" and text:find(FORMULA_START) then
+    text = "'" .. text
+  end
+  -- A line break of either kind inside a cell would split its line in two.
+  if text:find('[",\r\n]') then
     text = '"' .. text:gsub('"', '""') .. '"'
   end
   return text

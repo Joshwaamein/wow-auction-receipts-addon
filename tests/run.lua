@@ -1891,9 +1891,13 @@ do
     #db.records == 0 and type(db.months["2026-09"]) == "string" and type(db.months["2026-10"]) == "string"
       and type(db.months.undated) == "string")
   local everything = ns.Records()
-  check("every entry is still in the record, oldest month first, then those with no time",
-    #everything == 4 and everything[1].cost == 100 and everything[3].item == "Copper Ore"
-      and everything[4].note == "kept")
+  check("every entry is still in the record: those with no time first, then the oldest month first",
+    #everything == 4 and everything[1].note == "kept" and everything[2].cost == 100
+      and everything[4].item == "Copper Ore")
+  printed = {}
+  SlashCmdList.AUCTIONRECEIPTS("1")
+  check("/ahr 1 lists the latest entry with a time, not one with none",
+    #printed == 2 and listed("bought 5x"))
   ns.Record("repair", { cost = 300 })
   check("a new entry waits in the plain list and is part of the record at once",
     #db.records == 1 and #ns.Records() == 5 and db.records[1].cost == 300)
@@ -2193,8 +2197,9 @@ do
   pick("Last 30 days", "All time")
   check("bars a shorter chart has no use for are hidden", #columns() == 4)
   pick("Running profit chart", "Entries")
-  check("going back to the entries hides the chart and lists them again",
-    not drawn.shown and panel.strings[2]:GetText():find("repaired gear for 0g 0s 7c", 1, true) ~= nil)
+  check("going back to the entries hides the chart and lists them again, the one with no time last",
+    not drawn.shown and panel.strings[2]:GetText():find("to a vendor for 0g 0s 50c", 1, true) ~= nil
+      and panel.strings[6]:GetText():find("repaired gear for 0g 0s 7c", 1, true) ~= nil)
   check("nothing failed while charting", #reported == 0)
   time = os.time
 end
@@ -2226,6 +2231,226 @@ do
   check("when the game gives no surname none is kept", ns.Records()[4].surname == nil)
   check("nothing failed with surnames", #reported == 0)
   GetRealmName = realmName
+end
+
+-- Saved choices that are not a table are not thrown away.
+load_addon({ records = {}, options = "not a table" })
+fire("ADDON_LOADED", ADDON)
+check("what is found in place of the saved choices is set aside",
+  type(AuctionReceiptsDB.options) == "table" and type(AuctionReceiptsDB.setAside) == "table"
+    and AuctionReceiptsDB.setAside[1] == "not a table" and ns.Option("record Loot"))
+
+-- A plain list with a gap in it, or with something under a key that is not a
+-- place in a list. What a rebuild of the list cannot carry over is set aside.
+do
+  local function mended(day, cost)
+    return { kind = "repair", time = noon(2026, 9, day), char = "Tester", cost = cost }
+  end
+  -- True when the list of things set aside holds one whose field is value.
+  local function aside(field, value)
+    for _, kept in ipairs(AuctionReceiptsDB.setAside or {}) do
+      if kept == value or (type(kept) == "table" and kept[field] == value) then
+        return true
+      end
+    end
+    return false
+  end
+  load_addon({ records = { mended(3, 100), nil, mended(5, 300), note = "a hand edit" } })
+  fire("ADDON_LOADED", ADDON)
+  local db = AuctionReceiptsDB
+  check("at load, an entry after a gap in the plain list is set aside and not dropped",
+    #ns.Records() == 1 and ns.Records()[1].cost == 100 and aside("cost", 300) and next(db.records) == nil)
+  check("so is what was under a key that is not a place in the list", aside(nil, "a hand edit"))
+  check("the player is told that something was set aside", #reported == 1)
+  load_addon(saved_again(db))
+  fire("ADDON_LOADED", ADDON)
+  check("after a reload what was set aside is still there, and the record holds its entry once",
+    #ns.Records() == 1 and aside("cost", 300) and aside(nil, "a hand edit") and #AuctionReceiptsDB.setAside == 2)
+
+  packing.on = false
+  local holed = { mended(3, 100), mended(4, 200), nil, mended(6, 400) }
+  load_addon({ records = holed })
+  fire("ADDON_LOADED", ADDON)
+  local gone = ns.Delete({ holed[1] })
+  check("a delete from a plain list with a gap counts what went and sets aside what was past the gap",
+    gone == 1 and #AuctionReceiptsDB.records == 1 and AuctionReceiptsDB.records[1].cost == 200
+      and aside("cost", 400))
+  packing.on = true
+end
+
+-- A month's text that unpacks to something other than a clean list of
+-- entries is treated like one that cannot be read.
+do
+  local function text_of(value)
+    return packing.standIn.EncodeBase64("packed:" .. written(value))
+  end
+  local kept = { kind = "repair", time = noon(2026, 8, 3), char = "Tester", cost = 100 }
+  local unclean = {
+    ["2026-06"] = text_of({ kept, note = "under a name" }),
+    ["2026-07"] = text_of({ [1] = kept, [3] = kept }),
+    ["2026-08"] = text_of({ kept, "not an entry" }),
+    ["2026-09"] = text_of({ kept }),
+  }
+  load_addon({ options = {}, months = saved_again(unclean), records = {
+    { kind = "repair", time = noon(2026, 7, 9), char = "Tester", cost = 7 },
+  } })
+  fire("ADDON_LOADED", ADDON)
+  local db = AuctionReceiptsDB
+  check("a month that unpacks to a list with a gap, a name or something that is not an entry is left as it is",
+    db.months["2026-06"] == unclean["2026-06"] and db.months["2026-07"] == unclean["2026-07"]
+      and db.months["2026-08"] == unclean["2026-08"] and #reported == 3)
+  check("a new entry for such a month is kept beside it, and the clean month is still read",
+    type(db.months["2026-07.2"]) == "string" and #db.records == 0 and #ns.Records() == 2)
+  check("the window can be filled in with such months saved",
+    pcall(SlashCmdList.AUCTIONRECEIPTS, "") and named.AuctionReceiptsWindow.shown == true and #reported == 3)
+end
+
+-- Entries with no time come first, and the latest price follows the time.
+do
+  local function sold_at(at, price)
+    return { kind = "sell", time = at, char = "Tester", item = "Linen Cloth", count = 1, price = price }
+  end
+  packing.on = false
+  load_addon({ records = { sold_at(noon(2026, 9, 3), 100), sold_at(nil, 900), sold_at(noon(2026, 9, 5), 300) } })
+  fire("ADDON_LOADED", ADDON)
+  local order = ns.Records()
+  check("in a plain list too, an entry with no time comes before those with one",
+    #order == 3 and order[1].price == 900 and order[2].price == 100 and order[3].price == 300)
+  packing.on = true
+  -- The sales of the one item in entries, as the tally has them.
+  local function tallied(entries)
+    return (ns.Tally(entries)["Linen Cloth"] or { sold = {} }).sold
+  end
+  local sold = tallied({ sold_at(200, 500), sold_at(100, 400), sold_at(nil, 900) })
+  check("the last price is the one with the latest time, wherever it is in the list", sold.last == 500)
+  sold = tallied({ sold_at(nil, 900), sold_at(nil, 800) })
+  check("with no times to go by, the last price is the one listed last", sold.last == 800)
+
+  -- A count below 1 is counted as one item.
+  local zero = sold_at(100, 500)
+  zero.count = 0
+  local minus = sold_at(200, 700)
+  minus.count = -3
+  sold = tallied({ zero, minus })
+  check("a sale with a count below 1 is counted as one item, so its price for one is its price",
+    sold.count == 2 and sold.total == 1200 and sold.min == 500 and sold.max == 700 and sold.last == 700)
+end
+
+-- A new entry is added to the tally item tooltips read. The tally is not
+-- made again from the whole record.
+do
+  load_addon({ options = {}, records = {
+    { kind = "sell", time = noon(2026, 9, 3), char = "Tester", item = "Linen Cloth", count = 2, price = 200,
+      ruleset = "PvE" },
+  } })
+  fire("ADDON_LOADED", ADDON)
+  local before, list = ns.ItemStats(), ns.Records()
+  ns.Record("sell", { item = "Linen Cloth", count = 1, price = 500 })
+  ns.Record("buy", { item = "Tin Ore", count = 4, price = 80 })
+  local after = ns.ItemStats()
+  local cloth, tin = after["Linen Cloth"] or { sold = {} }, after["Tin Ore"] or { bought = {} }
+  check("new entries are put on the end of the list of entries already made",
+    ns.Records() == list and #list == 3 and list[3].item == "Tin Ore")
+  check("new entries are added to the tally already made, each counted once",
+    after == before and cloth.sold.count == 3 and cloth.sold.total == 700 and cloth.sold.last == 500
+      and tin.bought.count == 4 and tin.bought.last == 20)
+  check("asking again with nothing new changes nothing",
+    ns.ItemStats() == before and cloth.sold.count == 3 and tin.bought.count == 4)
+  ns.Delete({ list[1] })
+  local fresh = ns.ItemStats()
+  check("after a delete the tally is made afresh from what is left",
+    fresh ~= before and fresh["Linen Cloth"].sold.count == 1 and fresh["Tin Ore"].bought.count == 4)
+  check("nothing failed while tallying new entries", #reported == 0)
+end
+
+-- CSV cells a spreadsheet could misread.
+do
+  load_addon({ records = {} })
+  fire("ADDON_LOADED", ADDON)
+  local csv = ns.Csv({
+    { kind = "mailCollected", char = "=Tester", other = "@Bob", gold = 5 },
+    { kind = "buy", char = "+Alt", item = "-Ore\rmore", count = -2, price = 100 },
+  })
+  local function within(text) return csv:find(text, 1, true) ~= nil end
+  check("a CSV text cell that begins with =, +, - or @ gets an apostrophe in front",
+    within(",'=Tester,,,Mail,mailCollected,,,'@Bob,5,0,collected 0g 0s 5c from @Bob's mail")
+      and within(",'+Alt,,,Auction house,buy,"))
+  check("a CSV cell holding a carriage return is put in quotes",
+    within(',buy,"\'-Ore\rmore",') and within(',"bought -2x -Ore\rmore for 0g 1s 0c"'))
+  check("a CSV cell that is a number stays a number, below nothing or not", within('more",-2,,0,100,'))
+end
+
+-- /ahr with a number takes a whole number from 1 to 200.
+do
+  local many = {}
+  for index = 1, 250 do
+    many[index] = { kind = "repair", time = noon(2026, 9, 3) + index, char = "Tester", cost = index }
+  end
+  load_addon({ options = {}, records = many })
+  fire("ADDON_LOADED", ADDON)
+  printed = {}
+  SlashCmdList.AUCTIONRECEIPTS("500")
+  check("/ahr with a number above 200 lists 200 entries and says in one line that it was cut",
+    #printed == 202 and printed[1]:find("500", 1, true) ~= nil and printed[1]:find("200", 1, true) ~= nil
+      and printed[2] == "AuctionReceipts: 250 entries recorded" and listed("repaired gear for 0g 0s 51c")
+      and not listed("repaired gear for 0g 0s 50c"))
+  printed = {}
+  SlashCmdList.AUCTIONRECEIPTS(" 2 ")
+  check("/ahr with a number up to 200 lists that many and says nothing more", #printed == 3)
+  printed = {}
+  local opened = true
+  for _, typed in ipairs({ "1e9", "0", "2.5", "-3", "0x10", "12 13" }) do
+    local was = named.AuctionReceiptsWindow and named.AuctionReceiptsWindow.shown or false
+    SlashCmdList.AUCTIONRECEIPTS(typed)
+    opened = opened and named.AuctionReceiptsWindow ~= nil and named.AuctionReceiptsWindow.shown == not was
+  end
+  check("/ahr with anything else where the number goes opens or closes the window and lists nothing",
+    opened and #printed == 0)
+  check("nothing failed with /ahr and a number", #reported == 0)
+end
+
+-- The delete question is asked about the entries the window's limits pick
+-- at that moment, not the ones it listed when it was last filled in.
+do
+  local hour = noon(2026, 10, 7)
+  load_addon({ options = {}, records = {
+    { kind = "repair", time = hour - 30 * 60, char = "Tester", cost = 100 },
+    { kind = "repair", time = hour - 10 * 60, char = "Tester", cost = 200 },
+  } })
+  fire("ADDON_LOADED", ADDON)
+  time = function() return hour end
+  SlashCmdList.AUCTIONRECEIPTS("")
+  local function button(text)
+    for _, made in ipairs(frames) do
+      if made.kind == "Button" and made.text == text then
+        return made
+      end
+    end
+  end
+  run(button("Last 30 days"), "OnClick")
+  for _, item in ipairs(menu) do
+    if item.text == "Last hour" then
+      item.pick()
+    end
+  end
+  local shown = named.AuctionReceiptsPanel.strings[1]:GetText()
+  -- Forty-five minutes pass with the window left open.
+  time = function() return hour + 45 * 60 end
+  SlashCmdList.AUCTIONRECEIPTS("delete")
+  local question = packing.question or {}
+  check("the delete question counts the entries the period picks when it is asked",
+    shown:find("2 entries", 1, true) == 1 and question.text_arg1 == "1 entry"
+      and question.text_arg2 == "Last hour, all characters, all categories")
+  check("the window is filled in again as the question is asked",
+    named.AuctionReceiptsPanel.strings[1]:GetText():find("1 entry", 1, true) == 1)
+  if question.callback then
+    question.callback()
+  end
+  local left = ns.Records()
+  check("answering yes deletes those entries and leaves the one the period no longer picks",
+    #left == 1 and left[1].cost == 100)
+  check("nothing failed while asking", #reported == 0)
+  time = os.time
 end
 
 io.write(failures == 0 and "all checks passed\n" or (failures .. " checks failed\n"))

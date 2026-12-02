@@ -33,7 +33,7 @@ auction house tab, the minimap button and the delete question.
 | `expired` | You collect the returned item | Mail subject |
 | `cancelled` | You collect the returned item | Mail subject |
 | `outbid` | You collect the returned bid | Mail subject |
-| `flight` | The flight map closes after you pick a destination | The flight master's price |
+| `flight` | Your gold falls after you pick a destination and the flight map closes. A flight that costs nothing is recorded when the map closes | The flight master's price |
 | `repair` | Your gear is repaired and your gold has moved | The fall in the repair bill |
 | `trade` | The game says a trade with another player completed | Both sides as they stood when a player last accepted |
 | `mailSent` | The game says your mail to another player was sent | The mail as you sent it |
@@ -43,7 +43,7 @@ auction house tab, the minimap button and the delete question.
 | `vendorBuy` | The items reach your bags after you buy from a vendor | The vendor's price |
 | `vendorBuyback` | The items reach your bags after you buy them back | The buyback price |
 | `vendorRefund` | The item leaves your bags or your worn gear after you hand it back for a refund | What the game says was paid for it |
-| `training` | The trainer stops offering the lesson and your gold has fallen by its cost | The trainer's price |
+| `training` | The trainer stops offering a lesson of that name, rank and cost, and your gold has fallen by its cost | The trainer's price |
 | `quest` | Two seconds after you hand a quest in, or when you leave the world if that comes first | What the game reports for the hand-in |
 | `loot` | The loot window closes, once for each creature, object or container the loot came from | What you took from the loot window |
 | `tokenBuy` | The game says your WoW Token purchase succeeded | The price the game guaranteed when it asked you to confirm |
@@ -57,10 +57,18 @@ Limits:
   its `time` is when you collected it, not when it happened.
 - A post of several items is recorded once, with the quantity you asked for.
   If the game created only some of them, the entry overstates the count.
+- The game is given five seconds to answer a request before the addon stops
+  waiting for it: a post to be confirmed, a mail's gold or charge to be taken,
+  a repair in doubt, a flight's cost to be paid after the map closes, and a
+  vendor sale or purchase. An answer that comes later than that is not
+  recorded. Five seconds is a guess: how long the game takes has not been
+  measured.
 - `outbid` assumes the returned-bid mail carries no invoice. That has not
   been seen in the game yet.
 - Returned auctions are recognised by the mail subject, using the client's own
-  text for it. Only the English client is tested.
+  text for it, and only on mail that cannot be replied to, so a player's mail
+  with such a subject is not taken for one. This assumes auction house mail
+  can never be replied to. Only the English client is tested.
 - Repairs are recorded from the Repair All button. Repairing one item at a
   time is not recorded.
 - A trade with another player is recorded as both sides stood the last time
@@ -76,9 +84,14 @@ Limits:
   for one, while the vendor's window is open. Anything still waiting when the
   window closes is not recorded. Vendor sales and purchases have been
   recorded in the game.
+- A purchase is not waited for when your bags have no room for it or you
+  cannot pay its item or currency cost, because the game turns those down.
+  `paidWith` is the item and currency cost of one purchase, whatever the
+  quantity bought.
 - A vendor sale is recorded when the item leaves your bags after you ask to
   sell it. The addon does not check that your gold went up. Journalator's code
-  works the same way.
+  keeps waiting for the whole visit; this stops after five seconds, so that
+  using the item later is not recorded as a sale.
 - A refund is recorded as `vendorRefund` with the gold, items and currencies
   the vendor gave back. Journalator records it as a sale. Not seen in the game
   yet.
@@ -87,14 +100,17 @@ Limits:
   game.
 - A quest is recorded two seconds after the hand-in so that rewards the game
   reports separately are included. A quest that gave nothing and cost nothing
-  is not recorded.
+  is not recorded. A reward the game reports after its quest was recorded is
+  dropped, and is not put down to a later hand-in of the same quest.
 - A quest's reputation is read from the game's reputation messages and put
   down to the quest handed in most recently. For two quests handed in within
   two seconds of each other it can land on the wrong one. Journalator's code
   works the same way. Only the English client is tested, and none of this has
   been seen in the game yet.
 - Loot is recorded for each slot of the loot window you empty. A slot only
-  partly taken when the window closes is not recorded.
+  partly taken when the window closes is not recorded. What leaves a slot
+  before it empties is counted, also when the game reports the window's
+  contents again while it is open.
 - A looted object (a herb, a chest) is named after whatever you last cast a
   spell at, as in Journalator, so the name can be wrong. A creature's name is
   asked of the game and is empty when the game does not give one.
@@ -104,8 +120,10 @@ Limits:
 - Loot from creatures and from objects such as ore deposits has been recorded
   in the game. Loot from a container has not been seen there yet.
 - A WoW Token is recorded at the price the game guaranteed when it asked you
-  to confirm the purchase. If it did not ask, the market price at the moment
-  the purchase succeeded is used, as in Journalator. Not seen in the game yet.
+  to confirm the purchase. If it did not ask, or gave a price of nothing, the
+  market price at the moment the purchase succeeded is used. When the game has
+  not loaded the token's item, the entry is named "WoW Token" and has no
+  link. Not seen in the game yet.
 - If one recorder fails, the error goes to the game's error display and the
   other recorders carry on.
 
@@ -120,7 +138,9 @@ Start the game (restart it if it was already open).
 - At the auction house the record is in a tab named Receipts, beside the
   game's own tabs and Auctionator's. While the auction house is open,
   `/ahr` and the minimap button pick that tab and do not open the window.
-- `/ahr 25` lists the last 25 entries in chat instead.
+- `/ahr 25` lists the last 25 entries in chat instead. The number is a whole
+  number from 1 to 200. A larger one is cut to 200 and chat says so. Anything
+  else after `/ahr` opens the window.
 - `/ahr delete` deletes the entries the window is showing, after asking. With
   the window closed it opens the window and asks nothing, so you can see and
   narrow down what would go before typing it again.
@@ -167,11 +187,15 @@ Profit and loss:
   cost, and one looted and then sold shows as all profit. Items are told
   apart by name.
 - Export CSV shows the entries picked as CSV text, selected and ready to copy
-  into a spreadsheet. Gold is in copper.
+  into a spreadsheet. Gold is in copper. A text cell that begins with `=`,
+  `+`, `-` or `@` has an apostrophe put in front of it, so that a spreadsheet
+  does not read it as a formula.
 - Delete shown does what `/ahr delete` does. It deletes the entries picked by
   the four menus and the search box, whichever view is on show, so on a
   totals view it deletes the entries those totals add up. The question says
-  how many entries and what the window is limited to. With everything set to
+  how many entries and what the window is limited to. The window is brought
+  up to date first, so the entries counted are the ones those limits pick at
+  that moment. With everything set to
   "All" and no search, that is the whole record. It cannot be undone.
 - Options has a tick box for each group of entries (untick one to stop
   recording it) and for each line the addon can add to item tooltips.
@@ -209,7 +233,8 @@ the file when you log out or type `/reload`. `AuctionReceiptsDB` holds:
   has every entry here, and they are packed the same way at the first load.
 - `options`: the choices made in Options, by name. A choice that was never
   changed is absent.
-- `setAside`: anything found where one of the above should have been.
+- `setAside`: anything found where one of the above should have been, and
+  anything found out of place in the plain list.
 - `minimap`: where the minimap button sits, kept by the LibDBIcon library.
 
 A decoder for other tools is three steps: base64, raw Deflate, CBOR. Checked
@@ -231,7 +256,8 @@ removes or changes an entry.
   that has been read back and compared with the entries it was made from. If
   that fails, the entries stay in the plain list and the game's error
   display says how many.
-- A month's text that cannot be read is left exactly as it is and reported.
+- A month's text that cannot be read, or that unpacks to anything other than
+  a plain list of entries, is left exactly as it is and reported.
   Its entries are not shown and cannot be deleted. New entries for that
   month are kept beside it, as `2025-01.2`.
 - A delete either removes every entry asked for or none. If a month cannot
@@ -246,10 +272,13 @@ removes or changes an entry.
   is listed with the gap filled by words such as "an unknown amount", or as
   one that cannot be read when no words can be made for it, and the missing
   gold counts as none.
-- If the saved table, or its list of entries, is not a table when the addon
-  loads, what was there is moved to `AuctionReceiptsDB.setAside` and a new
-  list is started. Parts of the saved table this version does not use are
-  left alone.
+- If the saved table, its list of entries or its options are not a table when
+  the addon loads, what was there is moved to `AuctionReceiptsDB.setAside` and
+  a new one is started. Anything in the plain list that sits after a gap, or
+  under a key that is not a place in a list, is moved there too. Parts of the
+  saved table this version does not use are left alone.
+- An entry with no time is listed as the oldest. The last price on an item's
+  tooltip is the one with the latest time.
 - Unticking a group in Options stops new entries of that group. Entries
   already recorded stay.
 
@@ -282,17 +311,30 @@ What the addon cannot control:
   packing to fail in the game at every load. How long the game takes to
   unpack a large record at load has not been measured.
 - The game copies the file nowhere else. `tools/Backup-AuctionReceipts.ps1`
-  copies it into a new dated folder each time you run it, and does nothing
-  when the record has not changed since the last backup:
+  copies every account's `AuctionReceipts.lua`, and its `.bak` when there is
+  one, into a new folder named for the date and time in UTC, and keeps no new
+  folder when nothing has changed since the last finished backup:
 
   ```powershell
   .\tools\Backup-AuctionReceipts.ps1 -GameFolder "<game folder>"
   ```
 
   Backups go to `AuctionReceipts backups` in your Documents folder unless
-  `-To` names another place, and `-Keep 60` removes all but the newest 60.
-  It runs only when you run it. To restore, close the game and copy a
-  backed-up `AuctionReceipts.lua` over the one in `SavedVariables`.
+  `-To` names another place. It runs only when you run it.
+
+  - Close the game first. A file another program has open for writing stops
+    the run with an error, and no backup is kept from that run. The same goes
+    for an account folder that cannot be listed. Finding no saved record at
+    all ends with exit code 1.
+  - The last step of a backup writes a marker file,
+    `AuctionReceipts-backup-complete.txt`, into its folder.
+  - `-Keep 60` removes the oldest backups beyond the newest 60. It counts and
+    removes only folders that hold the marker, so folders made by the script
+    before it wrote one, and anything else in that place, are left alone. It
+    never removes anything in a run that ended with an error.
+  - To restore, close the game and copy a backed-up `AuctionReceipts.lua`
+    from the folder of the account it belongs to over the one in that
+    account's `SavedVariables`.
 
 Every entry has:
 
@@ -386,7 +428,7 @@ docker run --rm -v "$PWD":/src:ro auction-receipts-tests
 This runs luacheck 1.2.0 and `tests/run.lua` on Lua 5.1, the version the game
 uses, against a stand-in for the game's mail, item, auction, flight, repair,
 trade, vendor, trainer, quest, loot, token, frame, menu and tooltip
-functions. 297 checks at version 0.8.0. The checks on the charts cover which
+functions. 475 checks. The checks on the charts cover which
 bars are drawn, their colours and their heights against each other, not how
 the chart looks. The stand-ins for the tab and minimap
 libraries only keep what the addon hands them, so the checks do not cover the

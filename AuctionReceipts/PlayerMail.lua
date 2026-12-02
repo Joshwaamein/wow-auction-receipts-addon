@@ -7,6 +7,25 @@ local _, ns = ...
 -- The mail most recently sent, and the gold most recently taken or charge
 -- most recently paid. Each is held until the game answers.
 local sending, taking
+-- When the take being held was asked for.
+local takeAsked = 0
+
+-- How long, in seconds, the game is given to answer a take. A guess: the
+-- time an answer takes has not been measured in the game.
+local ANSWER_WAIT = 5
+
+-- Forgets a take the game has left unanswered for longer than the wait, so
+-- that it is not recorded on the answer to a later one. A take asked for
+-- moments ago is kept, since its answer may be on its way.
+local function ForgetUnanswered()
+  if taking and GetTime() - takeAsked > ANSWER_WAIT then
+    taking = nil
+  end
+end
+
+local function HoldTake(take)
+  taking, takeAsked = take, GetTime()
+end
 
 local function Attachments()
   local items = {}
@@ -39,15 +58,16 @@ ns.On("MAIL_SEND_SUCCESS", function()
 end)
 
 local function Take(mailIndex, paysCharge)
+  ForgetUnanswered()
   local _, _, sender, _, gold, charge, _, _, _, _, _, canReply = GetInboxHeaderInfo(mailIndex)
   -- Only mail from another player can be replied to.
   if not canReply then
     return
   end
   if paysCharge and charge > 0 then
-    taking = { kind = "codPaid", other = sender, cost = charge }
+    HoldTake({ kind = "codPaid", other = sender, cost = charge })
   elseif not paysCharge and gold > 0 then
-    taking = { kind = "mailCollected", other = sender, gold = gold }
+    HoldTake({ kind = "mailCollected", other = sender, gold = gold })
   end
 end
 
@@ -76,3 +96,5 @@ end)
 ns.On("MAIL_FAILED", function()
   sending, taking = nil, nil
 end)
+
+ns.On("MAIL_CLOSED", ForgetUnanswered)

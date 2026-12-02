@@ -209,6 +209,9 @@ local function paid_for(bag, slot, isEquipped)
   return held and held.paid
 end
 
+-- True while the game has yet to load the WoW Token's item.
+local tokenUnloaded = false
+
 -- Like the real functions, these fail when asked about an empty slot.
 C_Item = {
   GetItemName = function(location) return stack_at(location).name end,
@@ -231,7 +234,9 @@ C_Item = {
   -- one, and nothing at all for an item the game has not loaded.
   GetItemInfo = function(item)
     if item == WOW_TOKEN_ITEM_ID then
-      return "WoW Token", "[WoW Token]"
+      if not tokenUnloaded then
+        return "WoW Token", "[WoW Token]"
+      end
     elseif sellPrices[item] then
       return item, item, 1, 1, 1, "", "", 20, "", 0, sellPrices[item]
     end
@@ -259,6 +264,8 @@ function TaxiNodeName(slot) return taxiNodes[slot].name end
 function TaxiNodeCost(slot) return taxiNodes[slot].cost end
 function GetMoney() return money end
 function CanMerchantRepair() return true end
+-- The game's English message for a purchase the character cannot pay for.
+ERR_NOT_ENOUGH_MONEY = "You don't have enough money."
 -- The real call returns the cost and whether anything needs repair.
 function GetRepairAllCost() return repairCost, repairCost > 0 end
 
@@ -731,9 +738,42 @@ printed = {}
 SlashCmdList.AUCTIONRECEIPTS("1")
 check("/ahr shows an invoice without a count as one item", listed("bought 1x Tin Ore for 0g 2s 0c"))
 
+-- Two posts are made before the game confirms either.
+local HIDE = "PLAYER_INTERACTION_MANAGER_FRAME_HIDE"
+local AUCTIONEER = Enum.PlayerInteractionType.Auctioneer
+local book = AuctionReceiptsDB.records
+local booked = #book
+C_AuctionHouse.PostItem(ironBar, 1, 1, nil, 999)
+C_AuctionHouse.PostCommodity(ironBar, 1, 2, 30)
+fire("AUCTION_HOUSE_AUCTION_CREATED", 9005)
+fire("AUCTION_HOUSE_AUCTION_CREATED", 9006)
+local newerPost, olderPost = book[booked + 1] or {}, book[booked + 2] or {}
+check("two posts waiting to be confirmed are both recorded, the newer one first",
+  #book == booked + 2 and newerPost.count == 2 and newerPost.unitPrice == 30 and olderPost.count == 1
+    and olderPost.unitPrice == 999)
+
+-- A post the game never confirms, then one that creates two auctions.
+C_AuctionHouse.PostItem(ironBar, 1, 1, nil, 999)
+wait(10)
+C_AuctionHouse.PostItem(ironBar, 1, 2, nil, 50)
+fire("AUCTION_HOUSE_AUCTION_CREATED", 9007)
+fire("AUCTION_HOUSE_AUCTION_CREATED", 9008)
+check("a post never confirmed is not recorded on a later post's second confirmation",
+  #book == booked + 3 and (book[booked + 3] or {}).unitPrice == 50)
+
+C_AuctionHouse.PostItem(ironBar, 1, 1, nil, 999)
+fire(HIDE, AUCTIONEER)
+fire("AUCTION_HOUSE_AUCTION_CREATED", 9009)
+check("a post confirmed just after the auction house closes is still recorded", #book == booked + 4)
+
+C_AuctionHouse.PostItem(ironBar, 1, 1, nil, 999)
+wait(10)
+fire(HIDE, AUCTIONEER)
+fire("AUCTION_HOUSE_AUCTION_CREATED", 9010)
+check("a post never confirmed is dropped when the auction house closes", #book == booked + 4)
+
 -- Flights
 local log = AuctionReceiptsDB.records
-local HIDE = "PLAYER_INTERACTION_MANAGER_FRAME_HIDE"
 local MERCHANT, TAXI = Enum.PlayerInteractionType.Merchant, Enum.PlayerInteractionType.TaxiNode
 taxiNodes = {
   { name = "Stormwind", type = "CURRENT", cost = 0 },
@@ -756,6 +796,8 @@ money = 1000
 TakeTaxiNode(2)
 fire(HIDE, MERCHANT)
 check("a flight is not recorded while the flight map is open", #log == count)
+-- The game takes the cost of the flight.
+money = 890
 fire(HIDE, TAXI)
 local flight = log[count + 1] or {}
 check("a flight is recorded with where it started, where it went and its cost",
@@ -764,14 +806,46 @@ check("a flight is recorded with where it started, where it went and its cost",
 fire(HIDE, TAXI)
 check("closing the flight map again adds nothing", #log == count + 1)
 
+-- The game refuses a pick and takes no gold. Gold spent later is not the
+-- flight's.
+TakeTaxiNode(2)
+fire(HIDE, TAXI)
+wait(10)
+money = 800
+fire("PLAYER_MONEY")
+check("a flight the game refused is not recorded", #log == count + 1)
+
+TakeTaxiNode(2)
+fire(HIDE, TAXI)
+wait(10)
+fire(HIDE, TAXI)
+money = 790
+fire("PLAYER_MONEY")
+check("closing the flight map again gives a refused flight no more time", #log == count + 1)
+
+table.insert(taxiNodes, { name = "Goldshire", type = "REACHABLE", cost = 0 })
+TakeTaxiNode(4)
+fire(HIDE, TAXI)
+check("a flight that costs nothing is recorded when the flight map closes",
+  #log == count + 2 and (log[count + 2] or {}).to == "Goldshire")
+
+-- The flight map closes before the game takes the cost.
+TakeTaxiNode(2)
+fire(HIDE, TAXI)
+money = 690
+fire("PLAYER_MONEY")
+check("a flight paid for just after the flight map closes is recorded",
+  #log == count + 3 and (log[count + 3] or {}).to == "Ironforge")
+
 -- Repairs
 count = #log
 repairCost = 300
 RepairAllItems()
+-- The bill falls before any of the character's gold has moved.
+repairCost = 0
 fire("UPDATE_INVENTORY_DURABILITY")
 check("a repair is not recorded before the character's gold moves", #log == count)
 fire("PLAYER_MONEY")
-repairCost = 0
 fire("UPDATE_INVENTORY_DURABILITY")
 local repair = log[count + 1] or {}
 check("a repair is recorded with what it cost", #log == count + 1 and repair.kind == "repair" and repair.cost == 300)
@@ -811,6 +885,45 @@ printed = {}
 SlashCmdList.AUCTIONRECEIPTS("3")
 check("/ahr lists a flight", listed("flew from Stormwind to Ironforge for 0g 1s 10c"))
 check("/ahr lists a repair", listed("repaired gear for 0g 3s 0c"))
+
+-- A repair the game never answers, then one asked for on the guild's gold.
+count = #log
+repairCost = 200
+RepairAllItems()
+wait(10)
+RepairAllItems(true)
+fire("PLAYER_MONEY")
+repairCost = 0
+fire("UPDATE_INVENTORY_DURABILITY")
+check("a bill the game never answered is not recorded when the guild then pays", #log == count)
+
+repairCost = 200
+RepairAllItems()
+fire("CHAT_MSG_SYSTEM", ERR_NOT_ENOUGH_MONEY)
+wait(10)
+fire("PLAYER_MONEY")
+repairCost = 0
+fire("UPDATE_INVENTORY_DURABILITY")
+check("a repair the game refused for lack of gold is not recorded", #log == count)
+
+repairCost = 200
+RepairAllItems()
+fire("CHAT_MSG_SYSTEM", ERR_NOT_ENOUGH_MONEY)
+fire("PLAYER_MONEY")
+repairCost = 150
+fire("UPDATE_INVENTORY_DURABILITY")
+check("gear the game repaired while saying gold was short is recorded at what was paid",
+  #log == count + 1 and (log[count + 1] or {}).cost == 50)
+
+count = #log
+repairCost = 200
+RepairAllItems()
+RepairAllItems(true)
+fire("PLAYER_MONEY")
+repairCost = 0
+fire("UPDATE_INVENTORY_DURABILITY")
+check("a repair still under way is recorded though the guild is asked to pay straight after",
+  #log == count + 1 and (log[count + 1] or {}).cost == 200)
 
 -- Player trades
 local ACCEPT, INFO = "TRADE_ACCEPT_UPDATE", "UI_INFO_MESSAGE"
@@ -917,6 +1030,37 @@ SlashCmdList.AUCTIONRECEIPTS("3")
 check("/ahr lists a sent mail", listed("mailed Bob: 20x [Linen Cloth], 0g 5s 0c"))
 check("/ahr lists gold collected from mail", listed("collected 0g 3s 0c from Bob's mail"))
 check("/ahr lists a charge paid on mail", listed("paid Carol the 0g 8s 0c charge on a mail"))
+
+-- A take the game never answers, then gold taken from auction house mail.
+count = #log
+TakeInboxMoney(1)
+wait(10)
+TakeInboxMoney(3)
+fire("MAIL_SUCCESS")
+check("a take the game never answered is not recorded on the answer to a later take", #log == count)
+
+TakeInboxMoney(1)
+wait(10)
+fire("MAIL_CLOSED")
+fire("MAIL_SUCCESS")
+check("a take the game never answered is not recorded after the mailbox closes", #log == count)
+
+TakeInboxMoney(1)
+TakeInboxMoney(3)
+fire("MAIL_SUCCESS")
+check("a take still waiting for its answer is recorded though another mail is taken from straight after",
+  #log == count + 1 and (log[count + 1] or {}).kind == "mailCollected")
+
+TakeInboxItem(2, 1)
+fire("MAIL_SUCCESS", 2841)
+local charged = log[count + 2] or {}
+check("a charge paid by taking the item from a player's mail is recorded with who was paid",
+  #log == count + 2 and charged.kind == "codPaid" and charged.other == "Carol" and charged.cost == 800)
+
+inbox = { { sender = "Bob", subject = "Auction expired: Linen Cloth (20)", links = { "[Linen Cloth]" } } }
+fire("MAIL_INBOX_UPDATE")
+close_mail(1)
+check("a player's mail with the subject of a returned auction is not recorded as one", #log == count + 2)
 
 -- Selling to a vendor
 local SHOW = "PLAYER_INTERACTION_MANAGER_FRAME_SHOW"
@@ -1461,6 +1605,18 @@ check("a token is recorded at the price the game guaranteed when it asked for co
 printed = {}
 SlashCmdList.AUCTIONRECEIPTS("1")
 check("/ahr lists a token purchase", listed("bought 1x [WoW Token] for 900g 0s 0c"))
+
+-- The game guarantees a price of nothing and has not loaded the token's item.
+count = #log
+tokenPrices = { guaranteed = 0, market = 9100000 }
+fire("TOKEN_BUY_CONFIRM_REQUIRED")
+tokenUnloaded = true
+fire("TOKEN_BUY_RESULT", LE_TOKEN_RESULT_SUCCESS)
+tokenUnloaded = false
+local unloaded = log[count + 1] or {}
+check("a guaranteed price of nothing is passed over for the market price", unloaded.price == 9100000)
+check("a token the game has not loaded is recorded by name, with no link",
+  #log == count + 1 and unloaded.item == "WoW Token" and unloaded.link == nil)
 
 check("the only failure passed to the error handler is the one made on purpose", #reported == 1)
 

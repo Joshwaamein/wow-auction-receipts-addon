@@ -70,9 +70,11 @@ ns.On("CLOSE_INBOX_ITEM", function(mailIndex)
   elseif invoiceType == "seller" then
     ns.Record("sell", { item = item, count = count, price = price, deposit = deposit, cut = cut, other = other })
   elseif not invoiceType then
-    local _, _, _, subject = GetInboxHeaderInfo(mailIndex)
-    -- Without a subject there is nothing to tell a returned auction by.
-    if subject then
+    local _, _, _, subject, _, _, _, _, _, _, _, canReply = GetInboxHeaderInfo(mailIndex)
+    -- Without a subject there is nothing to tell a returned auction by. A
+    -- player can give a mail the subject of one, and only a player's mail
+    -- can be replied to.
+    if subject and not canReply then
       RecordReturn(subject, contents)
     end
   end

@@ -18,15 +18,42 @@ local pending = {}
 -- The quest most recently handed in, while it is waiting. Journalator puts
 -- reputation changes down to that quest, and so does this.
 local latest
--- Items and currencies received for a quest, by quest id. Kept apart from
--- the hand-in so that it does not matter which the game reports first.
+-- Items and currencies received for a quest, by quest id, each with when it
+-- was received. Kept apart from the hand-in so that it does not matter which
+-- the game reports first.
 local received = {}
+-- The quests whose hand-in has been dealt with since the game started, by
+-- quest id. Only one of these can have rewards left over from that hand-in.
+local finished = {}
 -- Reputation changes seen while no quest was waiting, oldest first.
 local early = {}
 
 local function Receive(questID, list, reward)
-  received[questID] = received[questID] or { items = {}, currencies = {} }
-  table.insert(received[questID][list], reward)
+  received[questID] = received[questID] or {}
+  table.insert(received[questID], { at = GetTime(), list = list, reward = reward })
+end
+
+-- Discards what was received for a quest longer ago than the wait. A reward
+-- the game reported after an earlier hand-in was recorded would otherwise be
+-- given to the next hand-in of the same quest.
+local function DiscardOld(questID)
+  local recent = {}
+  for _, seen in ipairs(received[questID] or {}) do
+    if GetTime() - seen.at <= REWARD_WAIT then
+      table.insert(recent, seen)
+    end
+  end
+  received[questID] = recent
+end
+
+-- Takes what was received for a quest, as its lists of items and currencies.
+local function TakeRewards(questID)
+  local rewards = { items = {}, currencies = {} }
+  for _, seen in ipairs(received[questID] or {}) do
+    table.insert(rewards[seen.list], seen.reward)
+  end
+  received[questID] = nil
+  return rewards
 end
 
 ns.On("QUEST_LOOT_RECEIVED", function(questID, link, count)
@@ -73,8 +100,8 @@ local function Finish(questID)
   if latest == questID then
     latest = nil
   end
-  local rewards = received[questID] or { items = {}, currencies = {} }
-  received[questID] = nil
+  local rewards = TakeRewards(questID)
+  finished[questID] = true
   -- Like Journalator, a quest that gave nothing and cost nothing is left out.
   if quest.money == 0 and quest.xp == 0 and #rewards.items + #rewards.currencies + #quest.reputation == 0 then
     return
@@ -96,6 +123,11 @@ ns.On("QUEST_TURNED_IN", function(questID, xp, money)
   -- recorded first.
   if pending[questID] then
     Finish(questID)
+  end
+  -- Before a quest's first hand-in nothing can be left over, so whatever was
+  -- received for it is kept however long ago the game reported it.
+  if finished[questID] then
+    DiscardOld(questID)
   end
   local quest = { xp = xp, money = money, reputation = {} }
   -- Journalator counts a change seen up to two seconds before a hand-in as

@@ -9,8 +9,8 @@ local SOURCE_TYPES = { Creature = "npc", Vehicle = "npc", GameObject = "object",
 -- Where a creature's or an object's unique id holds the number of its kind.
 local KIND_ID = "^%a+%-%d+%-%d+%-%d+%-%d+%-(%d+)%-%x+$"
 
--- What the loot window held when it was last looked at, by slot. Nil while
--- the window is closed.
+-- What each slot of the loot window has been seen to hold since the window
+-- opened, by slot. Nil while the window is closed.
 local slots
 -- What has been taken since the window opened, in the order it was taken.
 local taken = {}
@@ -47,31 +47,109 @@ end
 
 -- GetLootSourceInfo returns a unique id and an amount for each thing a
 -- slot's contents came from: the copper for coins, the count for the rest.
-local function Sources(slot)
-  local sources = {}
+-- This gives the amount from each by its unique id, and the ids in the order
+-- the game gave them.
+local function Shares(slot)
+  local amounts, order = {}, {}
   local info = { GetLootSourceInfo(slot) }
   for index = 1, #info, 2 do
     -- Journalator allows for the game hiding what loot came from.
     local guid = issecretvalue(info[index]) and "hidden" or info[index]
     described[guid] = described[guid] or Describe(guid)
-    table.insert(sources, { guid = guid, amount = info[index + 1] })
+    if not amounts[guid] then
+      table.insert(order, guid)
+    end
+    amounts[guid] = (amounts[guid] or 0) + info[index + 1]
   end
-  return sources
+  return amounts, order
 end
 
-local function LookAtLoot()
-  slots = {}
-  for slot = 1, GetNumLootItems() do
-    local slotType = GetLootSlotType(slot)
-    if slotType ~= Enum.LootSlotType.None then
-      local _, _, _, currencyID = GetLootSlotInfo(slot)
-      slots[slot] = {
-        slotType = slotType,
-        link = GetLootSlotLink(slot),
-        currencyID = currencyID,
-        sources = Sources(slot),
-      }
+-- What a slot of the loot window holds now. Nothing for an empty slot.
+local function Contents(slot)
+  local slotType = GetLootSlotType(slot)
+  if slotType == Enum.LootSlotType.None then
+    return
+  end
+  local _, _, _, currencyID = GetLootSlotInfo(slot)
+  return { slotType = slotType, link = GetLootSlotLink(slot), currencyID = currencyID }
+end
+
+-- Whether a slot still holds what was seen in it. An emptied slot does: the
+-- game empties it just before saying it was cleared.
+local function SameLoot(held, contents)
+  return not contents or (contents.slotType == held.slotType and contents.link == held.link
+    and contents.currencyID == held.currencyID)
+end
+
+-- Starts a slot afresh with what it holds now, which may be nothing.
+local function Begin(slot, contents)
+  if contents then
+    -- By unique id: the amount in the slot now, and the amount seen to leave.
+    contents.left, contents.gone, contents.order = {}, {}, {}
+  end
+  slots[slot] = contents
+  return contents
+end
+
+-- Whether a slot holds more from anything than it was last seen to. Taking
+-- loot only makes a slot smaller, so this is the loot of another window.
+local function Grown(held, amounts)
+  for guid, amount in pairs(amounts) do
+    if amount > (held.left[guid] or 0) then
+      return true
     end
+  end
+  return false
+end
+
+-- Adds to what has been seen to leave a slot each share that is smaller than
+-- when the slot was last looked at.
+local function CountGone(held, amounts)
+  for _, guid in ipairs(held.order) do
+    local before, now = held.left[guid] or 0, amounts[guid] or 0
+    if now < before then
+      held.gone[guid] = held.gone[guid] + before - now
+    end
+  end
+end
+
+-- Looks at one slot again. Loot can leave a slot one source's share at a
+-- time, and the game then reports the slot with that share missing. Each
+-- share seen to leave is kept, so the slot is recorded in full once cleared.
+local function LookAtSlot(slot, wholeWindow)
+  local contents = Contents(slot)
+  local amounts, order = {}, {}
+  if contents then
+    amounts, order = Shares(slot)
+  end
+  local held = slots[slot]
+  if not held or not SameLoot(held, contents) then
+    held = Begin(slot, contents)
+  end
+  if not held then
+    return
+  end
+  for _, guid in ipairs(order) do
+    if not held.gone[guid] then
+      held.gone[guid] = 0
+      table.insert(held.order, guid)
+    end
+  end
+  -- The game may report a new window without saying the last one closed.
+  -- What was left in the old one was not taken, so nothing is counted as
+  -- gone when the whole window is reported and the slot has grown.
+  if not (wholeWindow and Grown(held, amounts)) then
+    CountGone(held, amounts)
+  end
+  held.left = amounts
+end
+
+-- The game can report the loot window again while it is open, so what was
+-- already seen in a slot is kept and added to.
+local function LookAtLoot()
+  slots = slots or {}
+  for slot = 1, GetNumLootItems() do
+    LookAtSlot(slot, true)
   end
 end
 
@@ -82,6 +160,14 @@ ns.On("LOOT_READY", LookAtLoot)
 ns.On("LOOT_OPENED", function()
   if not slots then
     LookAtLoot()
+  end
+end)
+
+-- Journalator looks at a slot again on this event, which the game sends as
+-- loot is taken from the slot in parts.
+ns.On("LOOT_SLOT_CHANGED", function(slot)
+  if slots then
+    LookAtSlot(slot, false)
   end
 end)
 
@@ -96,21 +182,26 @@ local function LootFrom(guid)
   return loot
 end
 
--- A slot empties once all of it has been taken.
+-- A slot empties once all of it has been taken. Each thing it came from is
+-- given the share seen to leave the slot and the share still in it.
 ns.On("LOOT_SLOT_CLEARED", function(slot)
   local held = slots and slots[slot]
   if not held then
     return
   end
   slots[slot] = nil
-  for _, source in ipairs(held.sources) do
-    local loot = LootFrom(source.guid)
-    if held.slotType == Enum.LootSlotType.Money then
-      loot.gold = loot.gold + source.amount
-    elseif held.slotType == Enum.LootSlotType.Currency then
-      table.insert(loot.currencies, { currencyID = held.currencyID, count = source.amount })
-    else
-      table.insert(loot.items, { link = held.link, count = source.amount })
+  for _, guid in ipairs(held.order) do
+    local amount = held.gone[guid] + (held.left[guid] or 0)
+    -- Something seen in the slot that was never seen to leave it gave nothing.
+    if amount > 0 then
+      local loot = LootFrom(guid)
+      if held.slotType == Enum.LootSlotType.Money then
+        loot.gold = loot.gold + amount
+      elseif held.slotType == Enum.LootSlotType.Currency then
+        table.insert(loot.currencies, { currencyID = held.currencyID, count = amount })
+      else
+        table.insert(loot.items, { link = held.link, count = amount })
+      end
     end
   end
 end)

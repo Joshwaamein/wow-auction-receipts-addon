@@ -1,6 +1,6 @@
 -- Records what a trainer charged for a lesson. Following Journalator, a
--- lesson counts as bought once the trainer stops offering it and the
--- character's gold has fallen by its cost.
+-- lesson counts as bought once the trainer stops offering it at its cost and
+-- the character's gold has fallen by that cost.
 
 local _, ns = ...
 
@@ -11,26 +11,33 @@ local asked = {}
 local expected = 0
 
 -- A lesson's name, the text the trainer's window shows after it (a spell's
--- rank, for one) and whether the trainer is offering it. Where lessons share
--- a name that text tells them apart, so a lesson is known by the two together.
+-- rank, for one) and whether the trainer is offering it. The game may give no
+-- such text, so lessons that share a name are told apart by their cost too.
 local function Lesson(index)
   local name, state, _, _, rank = GetTrainerServiceInfo(index)
   return name, rank ~= "" and rank or nil, state == "available"
 end
 
+-- Whether a lesson held is the one with that name, rank and cost.
+local function Same(lesson, name, rank, cost)
+  return lesson.item == name and lesson.rank == rank and lesson.cost == cost
+end
+
 local function StillOffered(lesson)
   for index = 1, GetNumTrainerServices() do
     local name, rank, offered = Lesson(index)
-    if offered and name == lesson.item and rank == lesson.rank then
+    -- GetTrainerServiceCost returns two values; only the cost is wanted.
+    local cost = GetTrainerServiceCost(index)
+    if offered and Same(lesson, name, rank, cost) then
       return true
     end
   end
   return false
 end
 
-local function Held(name, rank)
+local function Held(name, rank, cost)
   for _, lesson in ipairs(asked) do
-    if lesson.item == name and lesson.rank == rank then
+    if Same(lesson, name, rank, cost) then
       return true
     end
   end
@@ -39,15 +46,15 @@ end
 
 hooksecurefunc("BuyTrainerService", function(index)
   local name, rank, offered = Lesson(index)
+  -- GetTrainerServiceCost returns two values; only the cost is wanted.
+  local cost = GetTrainerServiceCost(index)
   -- Asking again for a lesson that is already held buys it once.
-  if not offered or Held(name, rank) then
+  if not offered or Held(name, rank, cost) then
     return
   end
   if #asked == 0 then
     expected = GetMoney()
   end
-  -- GetTrainerServiceCost returns two values; only the cost is wanted.
-  local cost = GetTrainerServiceCost(index)
   table.insert(asked, {
     item = name,
     rank = rank,

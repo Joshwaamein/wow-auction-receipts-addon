@@ -244,6 +244,14 @@ C_Item = {
 }
 
 C_Cursor = { GetCursorItem = function() return cursor end }
+-- How many of each currency the character has, by the currency's link. Like
+-- the real call, this gives nothing for a link that is not a currency's.
+local currencyHeld
+C_CurrencyInfo = {
+  GetCurrencyInfoFromLink = function(link)
+    return currencyHeld[link] and { quantity = currencyHeld[link] }
+  end,
+}
 function GetMerchantItemLink(index) return vendor[index].link end
 function GetMerchantItemMaxStack(index) return vendor[index].maxStack end
 function GetMerchantItemCostInfo(index) return #vendor[index].costs end
@@ -490,6 +498,7 @@ local function load_addon(saved)
   taxiNodes, money, repairCost = {}, 0, 0
   reported = {}
   bags, worn, cursor, vendor, buyback, sellPrices = {}, {}, nil, {}, {}, {}
+  currencyHeld = {}
   now, timers, questTitles = 1000, {}, {}
   lootWindow, unitNames = {}, {}
   C_EncodingUtil, packing.question = packing.on and packing.standIn or nil, nil
@@ -1242,6 +1251,133 @@ check("/ahr says when a purchase had other costs",
   listed("bought 1x [Honor Blade] from a vendor for 0g 0s 0c and other costs"))
 check("/ahr lists a buyback", listed("bought back 20x [Linen Cloth] from a vendor for 0g 2s 60c"))
 
+-- Requests a vendor turns down or never answers. Thread has the link and the
+-- number the game gives an item, so its stacks in the bags can be told apart.
+do
+  local THREAD = "|cffffffff|Hitem:2320::::::::|h[Coarse Thread]|h|r"
+  local HONOR = "|cffffffff|Hcurrency:1792|h[Honor]|h|r"
+  local MARK = "|cffffffff|Hitem:20558::::::::|h[Mark of Honor]|h|r"
+  local function thread(guid, amount)
+    local made = stack(guid, "Coarse Thread", amount)
+    made.link, made.id = THREAD, 2320
+    return made
+  end
+  local start = #log
+  bags, money = { [0] = {} }, 10000
+  sellPrices = { [THREAD] = 2, ["[Linen Cloth]"] = 13 }
+  vendor = {
+    { name = "Coarse Thread", link = THREAD, price = 25, stackCount = 1, numAvailable = -1, maxStack = 20, costs = {} },
+    { name = "Honor Blade", link = "[Honor Blade]", price = 0, stackCount = 1, numAvailable = -1, maxStack = 1,
+      costs = { { currency = "Honor", link = HONOR, count = 30 } } },
+    { name = "War Banner", link = "[War Banner]", price = 0, stackCount = 1, numAvailable = -1, maxStack = 1,
+      costs = { { link = MARK, count = 3 } } },
+  }
+  fire(SHOW, MERCHANT)
+
+  -- The game refuses the first request and answers the second.
+  BuyMerchantItem(1, 1)
+  BuyMerchantItem(1, 5)
+  bags[0][1] = thread("t1", 5)
+  fire("BAG_UPDATE", 0)
+  local real = log[start + 1] or {}
+  check("a refused purchase of one is not recorded in place of a real purchase of five",
+    #log == start + 1 and real.count == 5 and real.price == 125)
+
+  wait(10)
+  BuyMerchantItem(1, 3)
+  BuyMerchantItem(1, 3)
+  bags[0][1].count = 11
+  fire("BAG_UPDATE", 0)
+  check("two purchases of one item that arrive together are both recorded",
+    #log == start + 3 and (log[start + 2] or {}).count == 3 and (log[start + 3] or {}).count == 3)
+
+  BuyMerchantItem(1, 2)
+  wait(10)
+  BuyMerchantItem(1, 3)
+  bags[0][1].count = 14
+  fire("BAG_UPDATE", 0)
+  check("a purchase is recorded though an earlier one was never answered",
+    #log == start + 4 and (log[start + 4] or {}).count == 3)
+  bags[0][1].count = 16
+  fire("BAG_UPDATE", 0)
+  check("a purchase never answered is forgotten once a later one is asked for", #log == start + 4)
+
+  BuyMerchantItem(1, 2)
+  wait(10)
+  bags[0][1].count = 18
+  fire("BAG_UPDATE", 0)
+  check("a purchase answered late, with nothing asked for since, is still recorded", #log == start + 5)
+
+  -- Every slot is taken, and only the thread's own stack has room.
+  for slot = 2, BAG_SLOTS do
+    bags[0][slot] = stack("f" .. slot, "Rough Stone", 1)
+  end
+  BuyMerchantItem(1, 2)
+  bags[0][1].count = 20
+  fire("BAG_UPDATE", 0)
+  check("a purchase that fits in a stack with room is recorded when no slot is empty", #log == start + 6)
+  BuyMerchantItem(1, 1)
+  bags[0][8] = thread("t2", 1)
+  fire("BAG_UPDATE", 0)
+  check("a purchase the bags have no room for is not held", #log == start + 6)
+
+  -- The slot a sale is about to empty is room for a purchase.
+  bags[0][8] = stack("f8", "Linen Cloth", 20)
+  C_Container.UseContainerItem(0, 8)
+  BuyMerchantItem(1, 4)
+  bags[0][8] = thread("t3", 4)
+  fire("BAG_UPDATE", 0)
+  check("a purchase asked for while a sale is waiting is held though the bags are full",
+    #log == start + 8 and (log[start + 7] or {}).kind == "vendorSell" and (log[start + 8] or {}).count == 4)
+
+  currencyHeld[HONOR] = 10
+  BuyMerchantItem(2)
+  bags[0][2] = stack("h1", "Honor Blade", 1)
+  bags[0][4] = stack("m1", "Mark of Honor", 2)
+  bags[0][4].link = MARK
+  BuyMerchantItem(3)
+  bags[0][5] = stack("w1", "War Banner", 1)
+  fire("BAG_UPDATE", 0)
+  check("a purchase whose currency or item cost the character cannot pay is not held", #log == start + 8)
+  currencyHeld[HONOR] = 40
+  BuyMerchantItem(2)
+  bags[0][3] = stack("h2", "Honor Blade", 1)
+  bags[0][4].count = 3
+  BuyMerchantItem(3)
+  bags[0][6] = stack("w2", "War Banner", 1)
+  fire("BAG_UPDATE", 0)
+  check("a purchase whose currency or item cost the character can pay is recorded", #log == start + 10)
+
+  -- The vendor does not take a stack, and one of it is used later.
+  bags[0][7] = stack("s9", "Linen Cloth", 20)
+  C_Container.UseContainerItem(0, 7)
+  wait(10)
+  bags[0][7].count = 19
+  fire("BAG_UPDATE", 0)
+  check("a sale the vendor never took is not recorded when the stack is used later", #log == start + 10)
+  C_Container.UseContainerItem(0, 7)
+  wait(3)
+  bags[0][7] = nil
+  fire("MERCHANT_UPDATE")
+  local late = log[start + 11] or {}
+  check("a sale answered within the wait is recorded", #log == start + 11 and late.count == 19 and late.price == 247)
+
+  -- The vendor works through two sales, the second landing after the wait
+  -- but soon after the first.
+  bags[0][5], bags[0][6] = stack("j1", "Linen Cloth", 2), stack("j2", "Linen Cloth", 3)
+  C_Container.UseContainerItem(0, 5)
+  C_Container.UseContainerItem(0, 6)
+  wait(4)
+  bags[0][5] = nil
+  fire("MERCHANT_UPDATE")
+  wait(4)
+  bags[0][6] = nil
+  fire("MERCHANT_UPDATE")
+  check("a sale the vendor takes soon after another is recorded though it was asked for long before",
+    #log == start + 13)
+  fire(HIDE, MERCHANT)
+end
+
 -- Refunds. The vendor's window is opened again.
 count = #log
 bags, worn = { [0] = {} }, {}
@@ -1363,6 +1499,40 @@ SlashCmdList.AUCTIONRECEIPTS("4")
 check("/ahr lists a lesson", listed("learned Fireball (Rank 2) from Lyria for 0g 1s 0c"))
 check("/ahr lists a lesson that has no rank", listed("learned Conjure Water from Lyria for 0g 0s 0c"))
 
+-- A trainer whose lessons come with no rank. Buying a lesson makes the next
+-- one of the same name available.
+do
+  local start = #log
+  money = 1000
+  trainer = {
+    name = "Lyria",
+    lessons = {
+      { name = "Frostbolt", state = "available", cost = 100, skill = "Frost" },
+      { name = "Frostbolt", state = "unavailable", cost = 300, skill = "Frost" },
+      { name = "Scorch", state = "available", cost = 50, skill = "Fire" },
+      { name = "Scorch", state = "available", cost = 80, skill = "Fire" },
+    },
+  }
+  BuyTrainerService(1)
+  trainer.lessons[1].state, trainer.lessons[2].state = "used", "available"
+  money = 900
+  fire("PLAYER_MONEY")
+  fire("TRAINER_UPDATE")
+  next_frame()
+  local learnt = log[start + 1] or {}
+  check("a lesson with no rank is recorded though the trainer now offers the next one of that name",
+    #log == start + 1 and learnt.item == "Frostbolt" and learnt.cost == 100 and learnt.rank == nil)
+
+  BuyTrainerService(3)
+  BuyTrainerService(4)
+  trainer.lessons[3].state, trainer.lessons[4].state = "used", "used"
+  money = 770
+  fire("PLAYER_MONEY")
+  check("two lessons of one name and no rank, asked for together, are both recorded",
+    #log == start + 3 and (log[start + 2] or {}).cost == 50 and (log[start + 3] or {}).cost == 80)
+  fire(HIDE, TRAINER)
+end
+
 -- Quests
 local TURNED_IN, FACTION = "QUEST_TURNED_IN", "CHAT_MSG_COMBAT_FACTION_CHANGE"
 count = #log
@@ -1453,6 +1623,36 @@ SlashCmdList.AUCTIONRECEIPTS("9")
 check("/ahr lists a quest", listed("handed in A Fine Quest for 1x [Sturdy Belt], 0g 2s 50c"))
 check("/ahr lists a quest that took gold, by its number when its name has not loaded",
   listed("handed in quest 103, paying 0g 5s 0c"))
+
+-- A reward the game reports after its quest was recorded, and the same quest
+-- handed in again later.
+do
+  local start = #log
+  fire(TURNED_IN, 120, 5, 0)
+  wait(2)
+  fire("QUEST_LOOT_RECEIVED", 120, "[Late Ring]", 1)
+  fire("QUEST_CURRENCY_LOOT_RECEIVED", 120, 61, 2)
+  wait(10)
+  fire(TURNED_IN, 120, 5, 0)
+  wait(2)
+  local again = log[start + 2] or {}
+  check("rewards reported after a quest was recorded are not given to a later hand-in of it",
+    #log == start + 2 and #(again.items or { 1 }) == 0 and #(again.currencies or { 1 }) == 0)
+
+  fire("QUEST_LOOT_RECEIVED", 121, "[Early Ring]", 1)
+  wait(1)
+  fire(TURNED_IN, 121, 0, 0)
+  wait(2)
+  check("a reward reported a second before the hand-in is kept",
+    #log == start + 3 and ((log[start + 3].items or {})[1] or {}).link == "[Early Ring]")
+
+  fire("QUEST_LOOT_RECEIVED", 122, "[Old Ring]", 1)
+  wait(10)
+  fire(TURNED_IN, 122, 0, 0)
+  wait(2)
+  check("a reward reported long before a quest's first hand-in is kept",
+    #log == start + 4 and ((log[start + 4].items or {})[1] or {}).link == "[Old Ring]")
+end
 
 -- Loot. The ids are in the game's form: the sixth part of a creature's or an
 -- object's id is the number of its kind.
@@ -1584,6 +1784,58 @@ SlashCmdList.AUCTIONRECEIPTS("10")
 check("/ahr lists loot", listed("looted 2x [Wolf Fang], 0g 1s 20c from Gray Wolf"))
 check("/ahr names a looted container by its link", listed("looted 1x [Clam Meat], 0g 0s 0c from [Big-mouth Clam]"))
 check("/ahr says when the source of loot is not known", listed("looted 0g 0s 30c from an unknown source"))
+
+-- The game reports a slot again after one creature's share of it was taken.
+do
+  local start = #log
+  lootWindow = { { slotType = MONEY, count = 120, sources = { WOLF, 50, BOAR, 70 } } }
+  fire("LOOT_READY", false)
+  lootWindow[1] = { slotType = MONEY, count = 70, sources = { BOAR, 70 } }
+  fire("LOOT_READY", false)
+  take(1)
+  fire("LOOT_CLOSED")
+  local wolf, boar = log[start + 1] or {}, log[start + 2] or {}
+  check("a share already taken from a slot is kept when the game reports the loot window again",
+    #log == start + 2 and wolf.source == "Gray Wolf" and wolf.gold == 50 and boar.gold == 70)
+
+  lootWindow = { { slotType = ITEM, link = "[Wolf Fang]", count = 3, sources = { WOLF, 2, BOAR, 1 } } }
+  fire("LOOT_READY", false)
+  lootWindow[1] = { slotType = ITEM, link = "[Wolf Fang]", count = 1, sources = { BOAR, 1 } }
+  fire("LOOT_SLOT_CHANGED", 1)
+  fire("LOOT_READY", false)
+  lootWindow[1] = { slotType = Enum.LootSlotType.None, sources = {} }
+  fire("LOOT_SLOT_CHANGED", 1)
+  fire("LOOT_SLOT_CLEARED", 1)
+  fire("LOOT_CLOSED")
+  wolf, boar = log[start + 3] or {}, log[start + 4] or {}
+  check("a share taken from a slot before the rest is recorded for the creature it came from",
+    #log == start + 4 and #wolf.items == 1 and wolf.items[1].count == 2 and #boar.items == 1
+      and boar.items[1].count == 1 and boar.source == "Rockhide Boar")
+
+  -- A slot is empty when the window is first reported and filled in after.
+  lootWindow = { { slotType = Enum.LootSlotType.None, sources = {} } }
+  fire("LOOT_READY", false)
+  lootWindow[1] = { slotType = ITEM, link = "[Wolf Fang]", count = 1, sources = { BOAR, 1 } }
+  fire("LOOT_SLOT_CHANGED", 1)
+  take(1)
+  fire("LOOT_CLOSED")
+  check("a slot the game fills in after the loot window is first reported is still recorded",
+    #log == start + 5 and log[start + 5].source == "Rockhide Boar" and log[start + 5].items[1].count == 1)
+
+  fire("LOOT_SLOT_CHANGED", 1)
+  fire("LOOT_CLOSED")
+  check("a change to a slot while no loot window is open records nothing", #log == start + 5)
+
+  -- A new window is reported with no word that the last one closed.
+  lootWindow = { { slotType = ITEM, link = "[Wolf Fang]", count = 2, sources = { WOLF, 2 } } }
+  fire("LOOT_READY", false)
+  lootWindow = { { slotType = ITEM, link = "[Wolf Fang]", count = 1, sources = { BOAR, 1 } } }
+  fire("LOOT_READY", false)
+  take(1)
+  fire("LOOT_CLOSED")
+  check("what was left in one loot window is not counted as taken from the next",
+    #log == start + 6 and log[start + 6].source == "Rockhide Boar" and log[start + 6].items[1].count == 1)
+end
 
 -- WoW Tokens
 count = #log

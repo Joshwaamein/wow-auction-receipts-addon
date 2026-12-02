@@ -4,6 +4,10 @@
   <img src="images/logo.png" alt="AuctionReceipts logo: a receipt with a profit and loss chart and a gold coin" width="160">
 </p>
 
+<p align="center">
+  <a href="https://www.curseforge.com/wow/addons/auctionreceipts">AuctionReceipts on CurseForge</a>
+</p>
+
 A World of Warcraft addon for the WoW Forever client (build 1.60.1, interface
 `16001`) that keeps a record of what you do at the auction house and at
 vendors, what you spend on flights, repairs and training, what quests and loot

@@ -37,7 +37,29 @@ local function run(widget, script, ...)
     widget.scripts[script](widget, ...)
   end
 end
-function Widget:RegisterEvent(event) self.events[event] = true end
+-- The events this addon is known to use: every name its files pass to ns.On
+-- or RegisterEvent. Like the game, a frame raises for a name that is not an
+-- event, so a listener for a misspelt event fails here as it would there. A
+-- new name is added once it is known to be one of the game's events.
+local GAME_EVENTS = {}
+for _, event in ipairs({
+  "ADDON_LOADED", "AUCTION_HOUSE_AUCTION_CREATED", "BAG_UPDATE", "CHAT_MSG_COMBAT_FACTION_CHANGE",
+  "CHAT_MSG_SYSTEM", "CLOSE_INBOX_ITEM", "GUILDBANK_UPDATE_MONEY", "ITEM_LOCKED", "ITEM_UNLOCKED", "LOOT_CLOSED",
+  "LOOT_OPENED", "LOOT_READY", "LOOT_SLOT_CHANGED", "LOOT_SLOT_CLEARED", "MAIL_CLOSED", "MAIL_FAILED",
+  "MAIL_INBOX_UPDATE", "MAIL_SEND_SUCCESS", "MAIL_SUCCESS", "MERCHANT_UPDATE",
+  "PLAYER_INTERACTION_MANAGER_FRAME_HIDE", "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_LEAVING_WORLD",
+  "PLAYER_LOGIN", "PLAYER_MONEY", "QUEST_CURRENCY_LOOT_RECEIVED", "QUEST_LOOT_RECEIVED", "QUEST_TURNED_IN",
+  "SHOW_LOOT_TOAST", "TOKEN_BUY_CONFIRM_REQUIRED", "TOKEN_BUY_RESULT", "TRADE_ACCEPT_UPDATE", "TRADE_SHOW",
+  "TRAINER_UPDATE", "UI_INFO_MESSAGE", "UNIT_SPELLCAST_SENT", "UPDATE_INVENTORY_DURABILITY",
+}) do
+  GAME_EVENTS[event] = true
+end
+function Widget:RegisterEvent(event)
+  if not GAME_EVENTS[event] then
+    error(('Frame:RegisterEvent(): Attempt to register unknown event "%s"'):format(tostring(event)), 2)
+  end
+  self.events[event] = true
+end
 function Widget:UnregisterEvent(event) self.events[event] = nil end
 function Widget:SetScript(script, fn) self.scripts[script] = fn end
 -- What is hooked runs after whatever the script already did.
@@ -102,16 +124,34 @@ UIParent = {}
 -- The game's error handler. What it is given is kept for the checks to read.
 local reported
 function geterrorhandler() return function(problem) table.insert(reported, problem) end end
+-- True when exactly one error on that list holds text. The error is taken
+-- off the list, as one the check meant to cause. Any error left on the list
+-- fails the next check made.
+local function raised(text)
+  local found, rest = 0, {}
+  for _, problem in ipairs(reported) do
+    if tostring(problem):find(text, 1, true) then
+      found = found + 1
+    else
+      table.insert(rest, problem)
+    end
+  end
+  reported = rest
+  return found == 1
+end
+-- Defined further down, and used by load_addon before that.
+local check
 -- The unit "npc" is whoever the character is dealing with: the other player
 -- in a trade, or a trainer. The game ignores the case of a unit's name.
 local trade, trainer
 MAX_TRADABLE_ITEMS = 6
 ERR_TRADE_COMPLETE = "Trade complete."
+-- Like the game, this gives nothing when the character is dealing with no one.
 function UnitName(unit)
   if unit:lower() ~= "npc" then
     return "Tester"
   end
-  return trainer and trainer.name or trade.partner
+  return trainer and trainer.name or trade and trade.partner
 end
 function GetPlayerTradeMoney() return trade.goldGiven end
 function GetTargetTradeMoney() return trade.goldReceived end
@@ -120,7 +160,9 @@ function GetTradeTargetItemLink(slot) return trade.received[slot] and trade.rece
 -- The real calls return the name and icon before the count.
 function GetTradePlayerItemInfo(slot) return "name", "icon", trade.given[slot].count end
 function GetTradeTargetItemInfo(slot) return "name", "icon", trade.received[slot].count end
-function GetRealmName() return "Realm" end
+-- The realm's name, which the game gives as empty on Forever.
+local realm
+function GetRealmName() return realm end
 -- On Forever the second value is the character's surname. None unless a check sets one.
 local surname
 function UnitFullName() return "Tester", surname end
@@ -383,10 +425,20 @@ GameTooltip, ItemRefTooltip = new_tooltip(), new_tooltip()
 -- value out as Lua, marks it where the game would compress it, and writes
 -- hex where the game writes base64. It can be read back, and is nothing like
 -- what the game produces. It is only given to the addon when packing.on is
--- set, and it fails to compress while packing.fails is set.
+-- set, and it fails to compress while packing.fails is set. With
+-- packing.failsWith set it fails to compress only text holding those words,
+-- which lets a check make one month fail and leave the others working. With
+-- packing.drops set, every entry read back has lost the field of that name,
+-- so what is read is not what was written.
 local packing = { on = false, fails = false }
 Enum.CompressionMethod = { Deflate = 0, Zlib = 1, Gzip = 2 }
 local function written(value)
+  -- The game packs with CBOR, a format that keeps a number exactly. Seventeen
+  -- digits are enough to read any number back as it was, which Lua's usual
+  -- fourteen are not.
+  if type(value) == "number" then
+    return ("%.17g"):format(value)
+  end
   if type(value) == "table" then
     local parts = {}
     for key, inner in pairs(value) do
@@ -401,11 +453,22 @@ local function written(value)
 end
 packing.standIn = {
   SerializeCBOR = function(value) return written(value) end,
-  DeserializeCBOR = function(text) return assert(loadstring("return " .. text))() end,
+  DeserializeCBOR = function(text)
+    local value = assert(loadstring("return " .. text))()
+    if packing.drops and type(value) == "table" then
+      for _, entry in pairs(value) do
+        if type(entry) == "table" then
+          entry[packing.drops] = nil
+        end
+      end
+    end
+    return value
+  end,
   -- Like the real calls, these two may return nothing.
   CompressString = function(text, method)
     assert(method == Enum.CompressionMethod.Deflate)
-    if not packing.fails then
+    local refused = packing.fails or (packing.failsWith and text:find(packing.failsWith, 1, true))
+    if not refused then
       return "packed:" .. text
     end
   end,
@@ -426,21 +489,33 @@ packing.standIn = {
 function StaticPopup_ShowCustomGenericConfirmation(data) packing.question = data end
 
 -- Runs the hook after the original with the same arguments, as the game does.
--- With no owner given, the function hooked is a global one.
+-- With no owner given, the function hooked is a global one. Like the game,
+-- this raises when what is to be hooked is not a function, which is what a
+-- misspelt name gives. A hook that fails does not stop the caller: the game
+-- passes the failure to its error handler.
 function hooksecurefunc(owner, name, hook)
   if type(owner) == "string" then
     owner, name, hook = _G, owner, name
   end
   local original = owner[name]
+  if type(original) ~= "function" then
+    error(("hooksecurefunc(): %s is not a function"):format(tostring(name)), 2)
+  end
   owner[name] = function(...)
     local result = original(...)
-    hook(...)
+    local ok, problem = pcall(hook, ...)
+    if not ok then
+      geterrorhandler()(problem)
+    end
     return result
   end
 end
 
--- The client only delivers an event to a frame that registered for it.
+-- The client only delivers an event to a frame that registered for it. A
+-- name that is not one of the game's events is refused, because a check
+-- that fired a misspelt event would reach no listener and prove nothing.
 local function fire(event, ...)
+  assert(GAME_EVENTS[event], "not one of the game's events: " .. tostring(event))
   for _, made in ipairs(frames) do
     if made.events[event] then
       run(made, "OnEvent", event, ...)
@@ -491,12 +566,28 @@ local function addon_files()
   return files
 end
 
+-- How many times the addon has been loaded.
+local loads = 0
+
 local function load_addon(saved)
+  -- A scene runs from one load of the addon to the next. An error raised
+  -- after its last check would be thrown away below, so it is looked for
+  -- first: check fails when the list holds one.
+  loads = loads + 1
+  if reported then
+    check(("nothing failed unseen before load %d of the addon"):format(loads), true)
+  end
   AuctionReceiptsDB, SlashCmdList = saved, {}
   inbox, printed, ns, activeRules = {}, {}, {}, {}
   frames, named, menu, tooltipCalls, UISpecialFrames = {}, {}, nil, {}, {}
   taxiNodes, money, repairCost = {}, 0, 0
   reported = {}
+  -- Everything else a check can set goes back to how it started, so that no
+  -- check passes on what an earlier one left behind.
+  trade, trainer, outgoing, surname, realm = nil, nil, nil, nil, "Realm"
+  tokenPrices, tokenUnloaded = nil, false
+  time, date = os.time, os.date
+  GameTooltip, ItemRefTooltip = new_tooltip(), new_tooltip()
   bags, worn, cursor, vendor, buyback, sellPrices = {}, {}, nil, {}, {}, {}
   currencyHeld = {}
   now, timers, questTitles = 1000, {}, {}
@@ -577,7 +668,20 @@ local function close_mail(mailIndex)
   fire("MAIL_INBOX_UPDATE")
 end
 
-local function check(name, ok)
+-- A check also fails when the addon has passed an error to the game's error
+-- handler that no check asked for with raised. Such an error means a handler
+-- stopped part way, which would make a check that expects nothing to be
+-- recorded pass for the wrong reason. The errors are printed and cleared, so
+-- that each fails one check.
+check = function(name, ok)
+  local stray = reported or {}
+  if #stray > 0 then
+    ok = false
+    for _, problem in ipairs(stray) do
+      io.write("      error not expected: ", tostring(problem), "\n")
+    end
+    reported = {}
+  end
   if not ok then
     failures = failures + 1
   end
@@ -710,18 +814,21 @@ check("money is shown as gold, silver and copper",
 
 check("no recorder has failed so far", #reported == 0)
 
--- Reload with the saved record. Two listeners are added, the first of which
--- fails.
+-- Reload with the saved record. Two listeners are added to an event the
+-- addon already listens for, the first of which fails. A third is added for
+-- an event the game does not have.
 load_addon({ records = records })
 local reachedSecond = false
-ns.On("TEST_EVENT", function() error("the first listener failed") end)
-ns.On("TEST_EVENT", function() reachedSecond = true end)
+ns.On("PLAYER_LOGIN", function() error("the first listener failed") end)
+ns.On("PLAYER_LOGIN", function() reachedSecond = true end)
+ns.On("PLAYER_LOGN", function() end)
 fire("ADDON_LOADED", ADDON)
+check("a listener for an event the game does not have is passed to the game's error handler",
+  raised('unknown event "PLAYER_LOGN"'))
 check("the record survives a reload", #AuctionReceiptsDB.records == 8)
-fire("TEST_EVENT")
-check("a listener that fails does not stop the next one", reachedSecond)
-check("the failure is passed to the game's error handler",
-  #reported == 1 and reported[1]:find("the first listener failed", 1, true) ~= nil)
+fire("PLAYER_LOGIN")
+check("a listener that fails does not stop the next one", reachedSecond and raised("the first listener failed"))
+check("the failure is passed to the game's error handler once and nothing else is", #reported == 0)
 
 -- Two mails close before the inbox is looked at again, so the second one's
 -- index now points at what the first one held.
@@ -1163,6 +1270,32 @@ local unpriced = log[count + 5] or {}
 check("an item the game has no price for yet is recorded as sold without one",
   #log == count + 5 and unpriced.item == "Odd Trinket" and unpriced.price == nil)
 
+-- A stack is picked up with the mouse and sold by the game's own call for
+-- selling what the cursor holds.
+bags[0][2] = stack("s8", "Linen Cloth", 4)
+cursor = ItemLocation:CreateFromBagAndSlot(0, 2)
+next_frame()
+cursor = nil
+SellCursorItem()
+bags[0][2] = nil
+fire("BAG_UPDATE", 0)
+local fromCursor = log[count + 6] or {}
+check("an item sold by the game's call for selling what the cursor holds is recorded",
+  #log == count + 6 and fromCursor.kind == "vendorSell" and fromCursor.count == 4 and fromCursor.price == 52)
+
+-- An addon picks a stack up and sells it before a frame has passed, so only
+-- the call that picked it up can have seen it on the cursor.
+bags[0][2] = stack("s10", "Linen Cloth", 7)
+cursor = ItemLocation:CreateFromBagAndSlot(0, 2)
+C_Container.PickupContainerItem(0, 2)
+cursor = nil
+PickupMerchantItem(0)
+bags[0][2] = nil
+fire("BAG_UPDATE", 0)
+local sameFrame = log[count + 7] or {}
+check("an item picked up from the bags and sold within one frame is recorded",
+  #log == count + 7 and sameFrame.kind == "vendorSell" and sameFrame.count == 7 and sameFrame.price == 91)
+
 -- Buying from a vendor. Arrows come in batches of 200; thread is sold singly.
 count = #log
 bags, money = { [0] = {} }, 10000
@@ -1244,7 +1377,7 @@ check("a purchase still waiting when the vendor closes is not recorded", #log ==
 check("nothing runs on every frame once the vendor closes", not any_updating())
 
 printed = {}
-SlashCmdList.AUCTIONRECEIPTS("11")
+SlashCmdList.AUCTIONRECEIPTS("13")
 check("/ahr lists a sale to a vendor", listed("sold 20x [Linen Cloth] to a vendor for 0g 2s 60c"))
 check("/ahr lists a purchase from a vendor", listed("bought 200x [Sharp Arrow] from a vendor for 0g 2s 0c"))
 check("/ahr says when a purchase had other costs",
@@ -1652,6 +1785,14 @@ do
   wait(2)
   check("a reward reported long before a quest's first hand-in is kept",
     #log == start + 4 and ((log[start + 4].items or {})[1] or {}).link == "[Old Ring]")
+
+  -- That quest is handed in a second time, its reward reported a second before.
+  fire("QUEST_LOOT_RECEIVED", 122, "[Second Ring]", 1)
+  wait(1)
+  fire(TURNED_IN, 122, 0, 0)
+  wait(2)
+  check("a reward reported a second before a later hand-in of the same quest is kept",
+    #log == start + 5 and (((log[start + 5] or {}).items or {})[1] or {}).link == "[Second Ring]")
 end
 
 -- Loot. The ids are in the game's form: the sixth part of a creature's or an
@@ -1835,6 +1976,19 @@ do
   fire("LOOT_CLOSED")
   check("what was left in one loot window is not counted as taken from the next",
     #log == start + 6 and log[start + 6].source == "Rockhide Boar" and log[start + 6].items[1].count == 1)
+
+  -- The same, where the slot holds a different item in the new window.
+  lootWindow = { { slotType = ITEM, link = "[Wolf Fang]", count = 2, sources = { WOLF, 2 } } }
+  fire("LOOT_READY", false)
+  lootWindow = { { slotType = ITEM, link = "[Boar Tusk]", count = 1, sources = { BOAR, 1 } } }
+  fire("LOOT_READY", false)
+  take(1)
+  fire("LOOT_CLOSED")
+  local tusk = log[start + 7] or {}
+  local tuskItems = tusk.items or {}
+  check("a slot that holds a different item in the next loot window is recorded as that item",
+    #log == start + 7 and tusk.source == "Rockhide Boar" and #tuskItems == 1
+      and tuskItems[1].link == "[Boar Tusk]" and tuskItems[1].count == 1)
 end
 
 -- WoW Tokens
@@ -1870,7 +2024,7 @@ check("a guaranteed price of nothing is passed over for the market price", unloa
 check("a token the game has not loaded is recorded by name, with no link",
   #log == count + 1 and unloaded.item == "WoW Token" and unloaded.link == nil)
 
-check("the only failure passed to the error handler is the one made on purpose", #reported == 1)
+check("no failure but the one made on purpose was passed to the error handler", #reported == 0)
 
 -- Adding up. A fresh load, with a record made by hand.
 do
@@ -1899,6 +2053,8 @@ do
   } })
   fire("ADDON_LOADED", ADDON)
   local saved = AuctionReceiptsDB.records
+  check("a new load starts with no trade, trainer, mail being written or surname left by the checks before it",
+    trade == nil and trainer == nil and outgoing == nil and surname == nil and UnitName("npc") == nil)
 
   local gained, spent = ns.Gold(saved[2])
   check("a sale counts as what it paid out: price and deposit, less the cut", gained == 19150 and spent == 0)
@@ -2204,12 +2360,75 @@ do
   ns.Guarded(ns.Record, "kindWithNoGroup", { note = "kept" })
   check("an entry of a kind with no group is recorded all the same",
     #twins == before + 1 and twins[#twins].kind == "kindWithNoGroup" and #reported == 0)
-  local described = true
-  for kind in pairs(ns.CATEGORY) do
-    local ok, text = pcall(ns.Describe, { kind = kind })
-    described = described and ok and type(text) == "string" and text ~= ""
+  -- The exact words for an entry of each kind: one with its fields, then one
+  -- with none of them. Where the words cannot be made without the fields,
+  -- the entry is shown as one that cannot be read.
+  local function unread_kind(kind)
+    return ("an entry this version cannot read (kind: %s)"):format(kind)
   end
-  check("an entry of any known kind that lacks its fields is still put into words", described)
+  local cloth, belt = { { link = "[Linen Cloth]", count = 20 } }, { { link = "[Sturdy Belt]", count = 1 } }
+  local worded = {
+    buy = { { item = "Copper Ore", link = "[Copper Ore]", count = 5, price = 12345 },
+      "bought 5x [Copper Ore] for 1g 23s 45c", "bought 1x unknown item for an unknown amount" },
+    sell = { { item = "Linen Cloth", count = 20, price = 20000 },
+      "sold 20x Linen Cloth for 2g 0s 0c", "sold 1x unknown item for an unknown amount" },
+    post = { { item = "Iron Bar", count = 3, unitBid = 400, unitPrice = 500 },
+      "posted 3x Iron Bar at 0g 5s 0c each", "posted 1x unknown item at an unknown amount each" },
+    expired = { { item = "Linen Cloth", count = 20 }, "20x Linen Cloth expired unsold",
+      "1x unknown item expired unsold" },
+    cancelled = { { item = "Rough Stone", count = 2 }, "2x Rough Stone cancelled", "1x unknown item cancelled" },
+    outbid = { { item = "Silver Bar", count = 1, refund = 700 },
+      "outbid on 1x Silver Bar, 0g 7s 0c returned", "outbid on 1x unknown item, an unknown amount returned" },
+    tokenBuy = { { item = "WoW Token", link = "[WoW Token]", count = 1, price = 9000000 },
+      "bought 1x [WoW Token] for 900g 0s 0c", "bought 1x unknown item for an unknown amount" },
+    vendorSell = { { item = "Linen Cloth", count = 20, price = 260 },
+      "sold 20x Linen Cloth to a vendor for 0g 2s 60c", "sold 1x unknown item to a vendor for an unknown amount" },
+    vendorBuy = { { item = "Honor Blade", count = 1, price = 0, paidWith = { { currency = "Honor", count = 30 } } },
+      "bought 1x Honor Blade from a vendor for 0g 0s 0c and other costs",
+      "bought 1x unknown item from a vendor for an unknown amount" },
+    vendorBuyback = { { item = "Linen Cloth", count = 20, price = 260 },
+      "bought back 20x Linen Cloth from a vendor for 0g 2s 60c",
+      "bought back 1x unknown item from a vendor for an unknown amount" },
+    vendorRefund = { { item = "Fine Robe", count = 1, price = 5000, returned = { { currency = "Honor", count = 30 } } },
+      "refunded 1x Fine Robe at a vendor for 0g 50s 0c and its other costs",
+      "refunded 1x unknown item at a vendor for an unknown amount" },
+    flight = { { from = "Stormwind", to = "Ironforge", cost = 110 },
+      "flew from Stormwind to Ironforge for 0g 1s 10c", unread_kind("flight") },
+    repair = { { cost = 300 }, "repaired gear for 0g 3s 0c", "repaired gear for an unknown amount" },
+    training = { { item = "Fireball", rank = "Rank 2", trainer = "Lyria", cost = 100 },
+      "learned Fireball (Rank 2) from Lyria for 0g 1s 0c", unread_kind("training") },
+    quest = { { quest = "A Fine Quest", questID = 101, gold = 250, items = belt },
+      "handed in A Fine Quest for 1x [Sturdy Belt], 0g 2s 50c", unread_kind("quest") },
+    loot = { { source = "Gray Wolf", gold = 120, items = { { link = "[Wolf Fang]", count = 2 } } },
+      "looted 2x [Wolf Fang], 0g 1s 20c from Gray Wolf", unread_kind("loot") },
+    mailSent = { { other = "Bob", gold = 500, items = cloth }, "mailed Bob: 20x [Linen Cloth], 0g 5s 0c",
+      unread_kind("mailSent") },
+    mailCollected = { { other = "Bob", gold = 300 }, "collected 0g 3s 0c from Bob's mail",
+      "collected an unknown amount from an unknown player's mail" },
+    codPaid = { { other = "Carol", cost = 800 }, "paid Carol the 0g 8s 0c charge on a mail",
+      "paid an unknown player the an unknown amount charge on a mail" },
+    trade = { { other = "Bob", goldGiven = 250, goldReceived = 0, itemsGiven = cloth,
+      itemsReceived = { { link = "[Iron Bar]", count = 3 } } },
+      "traded with Bob: gave 20x [Linen Cloth], 0g 2s 50c; received 3x [Iron Bar], 0g 0s 0c", unread_kind("trade") },
+  }
+  local kinds, known = {}, 0
+  for kind in pairs(ns.CATEGORY) do
+    table.insert(kinds, kind)
+    known = known + (worded[kind] and 1 or 0)
+  end
+  table.sort(kinds)
+  check("there are twenty kinds of entry, each with the words it is expected to be put into",
+    #kinds == 20 and known == 20)
+  for _, kind in ipairs(kinds) do
+    local entry, full, bare = unpack(worded[kind] or { {} })
+    entry.kind = kind
+    check(("an entry of the kind %s is put into the exact words expected"):format(kind),
+      ns.Describe(entry) == full)
+    check(("an entry of the kind %s that lacks its fields is put into the exact words expected"):format(kind),
+      ns.Describe({ kind = kind }) == bare)
+  end
+  check("an entry of a kind this version does not know says so and names the kind",
+    ns.Describe({ kind = "futureKind" }) == unread_kind("futureKind") and ns.Describe({}) == unread_kind("nil"))
 end
 
 -- Entries this version cannot read are kept as they are and still shown.
@@ -2284,6 +2503,24 @@ end
 local function noon(year, month, day)
   return os.time({ year = year, month = month, day = day, hour = 12 })
 end
+-- Whether two values are the same all the way down: every key of each table
+-- is in the other, under a value that is the same.
+local function same_values(a, b)
+  if type(a) ~= "table" or type(b) ~= "table" then
+    return a == b
+  end
+  for key, value in pairs(a) do
+    if not same_values(value, b[key]) then
+      return false
+    end
+  end
+  for key in pairs(b) do
+    if a[key] == nil then
+      return false
+    end
+  end
+  return true
+end
 
 do
   load_addon({ options = {}, records = {
@@ -2329,7 +2566,7 @@ do
   fire("ADDON_LOADED", ADDON)
   db = AuctionReceiptsDB
   check("a month's text that cannot be read is left as it is and reported",
-    db.months["2026-09"] == "not packed text" and #reported == 1)
+    db.months["2026-09"] == "not packed text" and raised("the entries saved for 2026-09 could not be read"))
   check("a new entry for that month is kept beside it, and the other months are still read",
     type(db.months["2026-09.2"]) == "string" and #db.records == 0 and #ns.Records() == 5)
 
@@ -2338,13 +2575,166 @@ do
   fire("ADDON_LOADED", ADDON)
   check("entries that cannot be packed stay in the plain list and are reported",
     #AuctionReceiptsDB.records == 1 and next(AuctionReceiptsDB.months) == nil and #ns.Records() == 1
-      and #reported == 1)
+      and raised("1 entries could not be packed and stay in the plain list"))
   packing.fails = false
 
   load_addon({ records = {}, months = "not a table" })
   fire("ADDON_LOADED", ADDON)
   check("what is found in place of the months is set aside",
     type(AuctionReceiptsDB.months) == "table" and AuctionReceiptsDB.setAside[1] == "not a table")
+end
+
+-- Packing that does not give back what it was given. The stand-in drops the
+-- cost from every entry it reads, as a fault in the game's packing could.
+do
+  local function mended(month, day, cost)
+    return { kind = "repair", time = noon(2026, month, day), char = "Tester", cost = cost }
+  end
+  load_addon({ options = {}, records = { mended(9, 3, 100), mended(9, 4, 150), mended(10, 5, 200) } })
+  fire("ADDON_LOADED", ADDON)
+  local db = AuctionReceiptsDB
+  local sound = saved_again(db)
+
+  -- The packing goes wrong while the game is running.
+  packing.drops = "cost"
+  local gone, month = ns.Delete({ ns.Records()[1] })
+  check("a delete changes nothing when the month left over does not read back the same",
+    gone == nil and month == "2026-09" and same_values(db.months, sound.months) and #ns.Records() == 3)
+
+  -- It is still wrong at the next load, with two new entries waiting.
+  local reloaded = saved_again(sound)
+  table.insert(reloaded.records, mended(9, 20, 7))
+  table.insert(reloaded.records, mended(11, 2, 9))
+  local waiting = saved_again(reloaded.records)
+  load_addon(reloaded)
+  fire("ADDON_LOADED", ADDON)
+  db = AuctionReceiptsDB
+  check("entries whose packed text does not read back the same stay in the plain list as they were",
+    same_values(db.records, waiting) and raised("2 entries could not be packed and stay in the plain list"))
+  check("no month's text is changed or added when what was packed does not read back the same",
+    same_values(db.months, sound.months))
+  packing.drops = nil
+
+  load_addon(saved_again(db))
+  fire("ADDON_LOADED", ADDON)
+  local total = 0
+  for _, record in ipairs(ns.Records()) do
+    total = total + (record.cost or 0)
+  end
+  check("once packing works again every entry is still there with its cost, and the waiting ones are packed",
+    #ns.Records() == 5 and total == 466 and #AuctionReceiptsDB.records == 0 and #reported == 0)
+end
+-- Entries of shapes the checks above do not pack: lists inside an entry, a
+-- price that is not a whole number, the largest whole number the game keeps
+-- exactly, and a month of nine thousand entries, which is more than Lua can
+-- hand over as separate values in one call. All of it is made up.
+do
+  local function at(month, day, seconds)
+    return noon(2026, month, day) + seconds
+  end
+  local fixtures = {
+    { kind = "quest", time = at(3, 2, 0), char = "Tester", quest = "A Fine Quest", questID = 101, xp = 500,
+      gold = 250, items = { { link = "[Sturdy Belt]", count = 1 }, { link = "[Old Boots]", count = 2 } },
+      currencies = { { currencyID = 61, count = 3 } }, reputation = { { faction = "Stormwind", amount = -250 } } },
+    { kind = "trade", time = at(3, 2, 1), char = "Tester", other = "Bob", goldGiven = 250, goldReceived = 0,
+      itemsGiven = { { link = "[Linen Cloth]", count = 20 }, { link = "[Iron Bar]", count = 3 } },
+      itemsReceived = {} },
+    { kind = "buy", time = at(3, 2, 2), char = "Tester", item = "Copper Ore", count = 3, price = 1234.5 },
+    { kind = "sell", time = at(3, 2, 3), char = "Tester", item = "Tin Ore", count = 7, price = 0.1 },
+    { kind = "sell", time = at(3, 2, 4), char = "Tester", item = "Gold Bar", count = 1, price = 9007199254740991 },
+  }
+  local SPECIAL, MANY = #fixtures, 9000
+  for index = 1, MANY do
+    table.insert(fixtures, { kind = "repair", time = at(4, 1, index), char = "Tester", cost = index })
+  end
+  local expected = saved_again(fixtures)
+  load_addon({ options = {}, records = fixtures })
+  fire("ADDON_LOADED", ADDON)
+  local db = AuctionReceiptsDB
+  check("entries of every such shape are packed at load, leaving nothing in the plain list",
+    #db.records == 0 and type(db.months["2026-03"]) == "string" and type(db.months["2026-04"]) == "string"
+      and same_values(ns.Records(), expected))
+  local texts = saved_again(db.months)
+
+  load_addon(saved_again(db))
+  fire("ADDON_LOADED", ADDON)
+  local loaded = ns.Records()
+  local handedIn, swap = loaded[1] or {}, loaded[2] or {}
+  check("an entry's lists of items, currencies and reputation come back the same after a save and a second load",
+    same_values(handedIn, expected[1]) and #(handedIn.items or {}) == 2 and handedIn.reputation[1].amount == -250)
+  check("both sides of a trade come back the same, the empty side still an empty list",
+    same_values(swap, expected[2]) and #(swap.itemsGiven or {}) == 2 and next(swap.itemsReceived or { 1 }) == nil)
+  check("a price that is not a whole number comes back exactly",
+    (loaded[3] or {}).price == 1234.5 and (loaded[4] or {}).price == 0.1)
+  check("a very large whole number comes back exactly", (loaded[5] or {}).price == 9007199254740991)
+  local whole = #loaded == SPECIAL + MANY
+  for index = 1, MANY do
+    whole = whole and (loaded[SPECIAL + index] or {}).cost == index
+  end
+  check("a month of nine thousand entries comes back whole and in order", whole)
+  check("a second load with nothing new leaves each month's text as it was",
+    same_values(AuctionReceiptsDB.months, texts) and #AuctionReceiptsDB.records == 0 and #reported == 0)
+
+  -- One more entry is recorded for the big month, and joins it at the next load.
+  time = function() return at(4, 20, 0) end
+  ns.Record("repair", { cost = 5 })
+  load_addon(saved_again(AuctionReceiptsDB))
+  fire("ADDON_LOADED", ADDON)
+  loaded = ns.Records()
+  whole = #loaded == SPECIAL + MANY + 1 and (loaded[#loaded] or {}).cost == 5
+  for index = 1, MANY do
+    whole = whole and (loaded[SPECIAL + index] or {}).cost == index
+  end
+  check("a new entry joins a month of that size at the next load, and every entry of the month is still there",
+    whole and #AuctionReceiptsDB.records == 0 and #reported == 0)
+end
+-- A delete that touches two months when the text of one cannot be made. The
+-- stand-in refuses to pack any list holding an entry for Marked Ore, and
+-- only the chosen month holds those. Each month takes its turn to fail, so
+-- that a delete working through the months one at a time is caught whichever
+-- of the two it reaches first.
+do
+  local MARKED = "Marked Ore"
+  local function purchase(month, day, item)
+    return { kind = "buy", time = noon(2026, month, day), char = "Tester", item = item, count = 1, price = 100 }
+  end
+  for _, months in ipairs({ { failing = 10, other = 9 }, { failing = 9, other = 10 } }) do
+    local failing = ("2026-%02d"):format(months.failing)
+    load_addon({ options = {}, records = {
+      purchase(months.other, 3, "Tin Ore"), purchase(months.other, 4, "Tin Ore"),
+      purchase(months.failing, 5, MARKED), purchase(months.failing, 6, MARKED),
+    } })
+    fire("ADDON_LOADED", ADDON)
+    local db = AuctionReceiptsDB
+    time = function() return noon(2026, months.failing, 20) end
+    ns.Record("buy", { item = MARKED, count = 1, price = 300 })
+    local before, everything = saved_again(db), saved_again(ns.Records())
+    local all = ns.Records()
+    local going = {}
+    for _, record in ipairs(all) do
+      -- One entry from each month's text and the one waiting in the plain list.
+      if record.time == noon(2026, months.other, 3) or record.time == noon(2026, months.failing, 5)
+        or record.price == 300 then
+        table.insert(going, record)
+      end
+    end
+
+    packing.failsWith = MARKED
+    local gone, month = ns.Delete(going)
+    check(("a delete of three entries across two months gives up and names %s, whose text cannot be made")
+      :format(failing), #going == 3 and gone == nil and month == failing)
+    check(("with %s failing, both months' texts and the plain list are as they were"):format(failing),
+      same_values(db.months, before.months) and same_values(db.records, before.records)
+        and same_values(ns.Records(), everything))
+
+    load_addon(saved_again(db))
+    fire("ADDON_LOADED", ADDON)
+    check(("with %s failing, nothing has gone after a second load either"):format(failing),
+      same_values(AuctionReceiptsDB.months, before.months)
+        and same_values(AuctionReceiptsDB.records, before.records) and same_values(ns.Records(), everything)
+        and raised("1 entries could not be packed and stay in the plain list"))
+    packing.failsWith = nil
+  end
 end
 
 -- Deleting. The window shows what would go, and nothing goes until the
@@ -2615,11 +3005,9 @@ end
 -- Surnames. On Forever two characters can share a first name, and the game
 -- gives an empty realm.
 do
-  local realmName = GetRealmName
-  GetRealmName = function() return "" end
-  surname = "Stone"
   load_addon({ records = { { kind = "repair", time = 1764000000, char = "Tester", realm = "", cost = 100 } } })
   fire("ADDON_LOADED", ADDON)
+  realm, surname = "", "Stone"
   ns.Record("repair", { cost = 200 })
   local all = ns.Records()
   check("an entry is stamped with the character's surname", #all == 2 and all[2].surname == "Stone")
@@ -2638,7 +3026,6 @@ do
   ns.Record("repair", { cost = 400 })
   check("when the game gives no surname none is kept", ns.Records()[4].surname == nil)
   check("nothing failed with surnames", #reported == 0)
-  GetRealmName = realmName
 end
 
 -- Saved choices that are not a table are not thrown away.
@@ -2666,10 +3053,11 @@ do
   load_addon({ records = { mended(3, 100), nil, mended(5, 300), note = "a hand edit" } })
   fire("ADDON_LOADED", ADDON)
   local db = AuctionReceiptsDB
+  local told = raised("2 things in the plain list were out of place and have been set aside")
   check("at load, an entry after a gap in the plain list is set aside and not dropped",
     #ns.Records() == 1 and ns.Records()[1].cost == 100 and aside("cost", 300) and next(db.records) == nil)
   check("so is what was under a key that is not a place in the list", aside(nil, "a hand edit"))
-  check("the player is told that something was set aside", #reported == 1)
+  check("the player is told that something was set aside", told)
   load_addon(saved_again(db))
   fire("ADDON_LOADED", ADDON)
   check("after a reload what was set aside is still there, and the record holds its entry once",
@@ -2682,7 +3070,7 @@ do
   local gone = ns.Delete({ holed[1] })
   check("a delete from a plain list with a gap counts what went and sets aside what was past the gap",
     gone == 1 and #AuctionReceiptsDB.records == 1 and AuctionReceiptsDB.records[1].cost == 200
-      and aside("cost", 400))
+      and aside("cost", 400) and raised("1 things in the plain list were out of place and have been set aside"))
   packing.on = true
 end
 
@@ -2706,11 +3094,14 @@ do
   local db = AuctionReceiptsDB
   check("a month that unpacks to a list with a gap, a name or something that is not an entry is left as it is",
     db.months["2026-06"] == unclean["2026-06"] and db.months["2026-07"] == unclean["2026-07"]
-      and db.months["2026-08"] == unclean["2026-08"] and #reported == 3)
+      and db.months["2026-08"] == unclean["2026-08"]
+      and raised("the entries saved for 2026-06 could not be read")
+      and raised("the entries saved for 2026-07 could not be read")
+      and raised("the entries saved for 2026-08 could not be read"))
   check("a new entry for such a month is kept beside it, and the clean month is still read",
     type(db.months["2026-07.2"]) == "string" and #db.records == 0 and #ns.Records() == 2)
   check("the window can be filled in with such months saved",
-    pcall(SlashCmdList.AUCTIONRECEIPTS, "") and named.AuctionReceiptsWindow.shown == true and #reported == 3)
+    pcall(SlashCmdList.AUCTIONRECEIPTS, "") and named.AuctionReceiptsWindow.shown == true and #reported == 0)
 end
 
 -- Entries with no time come first, and the latest price follows the time.
@@ -2724,6 +3115,13 @@ do
   local order = ns.Records()
   check("in a plain list too, an entry with no time comes before those with one",
     #order == 3 and order[1].price == 900 and order[2].price == 100 and order[3].price == 300)
+  -- Something other than the addon's own recording puts an entry with no
+  -- time on the end of the plain list, after the list of entries was made.
+  table.insert(AuctionReceiptsDB.records, sold_at(nil, 700))
+  order = ns.Records()
+  check("an entry with no time that joins the plain list later still comes before those with a time",
+    #order == 4 and order[1].price == 900 and order[2].price == 700 and order[3].price == 100
+      and order[4].price == 300)
   packing.on = true
   -- The sales of the one item in entries, as the tally has them.
   local function tallied(entries)
@@ -2742,6 +3140,12 @@ do
   sold = tallied({ zero, minus })
   check("a sale with a count below 1 is counted as one item, so its price for one is its price",
     sold.count == 2 and sold.total == 1200 and sold.min == 500 and sold.max == 700 and sold.last == 700)
+  -- Nothing divided by nothing is a number that equals no number, itself included.
+  local unknown = sold_at(300, 900)
+  unknown.count = 0 / 0
+  sold = tallied({ unknown })
+  check("a sale whose count is not a number is counted as one item too",
+    sold.count == 1 and sold.total == 900 and sold.min == 900 and sold.max == 900 and sold.last == 900)
 end
 
 -- A new entry is added to the tally item tooltips read. The tally is not
@@ -2860,6 +3264,8 @@ do
   check("nothing failed while asking", #reported == 0)
   time = os.time
 end
+
+check("nothing failed unseen after the last load of the addon", true)
 
 io.write(failures == 0 and "all checks passed\n" or (failures .. " checks failed\n"))
 os.exit(failures == 0 and 0 or 1)

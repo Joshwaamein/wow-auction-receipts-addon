@@ -62,8 +62,10 @@ Limits:
   a repair in doubt, and a vendor sale or purchase. An answer that comes later
   than that is not recorded. Five seconds is a guess: how long the game takes
   has not been measured.
-- A post the game refuses is forgotten when the game says so. Several takes
-  from mail are held in the order asked, and each answer settles the oldest.
+- A post the game refuses is forgotten when the game says so; the refusal is
+  taken to be for the oldest post still waiting. Several takes from mail are
+  held in the order asked, and each answer settles the oldest. Taking the same
+  mail's gold twice before the game answers is held once.
 - A flight with a cost is recorded once you are seen on it, however late.
   Failing that, it is recorded if your gold falls within five seconds of the
   flight map closing.
@@ -238,7 +240,8 @@ the file when you log out or type `/reload`. `AuctionReceiptsDB` holds:
 - `options`: the choices made in Options, by name. A choice that was never
   changed is absent.
 - `setAside`: anything found where one of the above should have been, and
-  anything found out of place in the plain list or in it that is not an entry.
+  anything in the plain list that is not an entry or sits under a key that is
+  not a place in a list.
 - `minimap`: where the minimap button sits, kept by the LibDBIcon library.
 
 A decoder for other tools is three steps: base64, raw Deflate, CBOR. Checked
@@ -278,8 +281,10 @@ removes or changes an entry.
   gold counts as none.
 - If the saved table, its list of entries or its options are not a table when
   the addon loads, what was there is moved to `AuctionReceiptsDB.setAside` and
-  a new one is started. Anything in the plain list that sits after a gap, or
-  under a key that is not a place in a list, is moved there too. Parts of the
+  a new one is started. A plain list that comes back with a gap in it is
+  mended when the addon loads: every entry in it is kept, in order, and
+  anything in it that is not an entry, or sits under a key that is not a
+  place in a list, is moved to `setAside`. Parts of the
   saved table this version does not use are left alone.
 - An entry with no time is listed as the oldest. The last price on an item's
   tooltip is the one with the latest time.
@@ -332,14 +337,17 @@ What the addon cannot control:
     cannot be listed. Finding no saved record at all ends with exit code 1.
   - The last step of a backup writes a marker file,
     `AuctionReceipts-backup-complete.txt`, into its folder.
-  - If the newest backup cannot be read, the script warns and makes a new one.
+  - If the newest backup cannot be read, the script warns, makes a new one and
+    removes nothing in that run.
   - `-Keep 60` removes the oldest backups beyond the newest 60. It counts and
     removes only folders that hold the marker, so folders made by the script
-    before it wrote one, and anything else in that place, are left alone. It
-    removes nothing in a run that ended with an error before that point, and
-    nothing in a run that warns that a file in the newest backup is gone from
-    the game folder, since an older backup may hold the only copy. A folder
-    whose removal was stopped part way has lost its marker and stays.
+    before it wrote one, and anything else in that place, are left alone. An
+    old backup that holds a file none of the kept backups holds is left in
+    place, and a line says how many were. It removes nothing in a run that
+    ended with an error before that point, or that warned that a file is gone
+    from the game folder, that a backup could not be read or listed, or that
+    the newest backup is named for a later time than now. A folder whose
+    removal was stopped part way has lost its marker and stays.
   - To restore, close the game and copy a backed-up `AuctionReceipts.lua`
     from the folder of the account it belongs to over the one in that
     account's `SavedVariables`.
@@ -436,7 +444,7 @@ docker run --rm -v "$PWD":/src:ro auction-receipts-tests
 This runs luacheck 1.2.0 and `tests/run.lua` on Lua 5.1, the version the game
 uses, against a stand-in for the game's mail, item, auction, flight, repair,
 trade, vendor, trainer, quest, loot, token, frame, menu and tooltip
-functions. 521 checks. The checks on the charts cover which
+functions. 534 checks. The checks on the charts cover which
 bars are drawn, their colours and their heights against each other, not how
 the chart looks. The stand-ins for the tab and minimap
 libraries only keep what the addon hands them, so the checks do not cover the

@@ -1,7 +1,8 @@
 std = "lua51"
 
--- Other people's libraries, kept as they were published.
-exclude_files = { "AuctionReceipts/Libs" }
+-- Other people's libraries, kept as they were published. The dist folder is
+-- not part of the project: it holds release zips and copies of saved files.
+exclude_files = { "AuctionReceipts/Libs", "dist" }
 
 files["AuctionReceipts"] = {
   -- The game's tables are listed with the fields the addon uses, so that a

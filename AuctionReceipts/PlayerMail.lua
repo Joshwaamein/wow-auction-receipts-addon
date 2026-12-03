@@ -50,7 +50,11 @@ end
 -- Holds a take with the mail it is for. One asked for again takes the place
 -- of the one waiting, where it stood in the order. Holding both would leave
 -- a spare to be recorded on a later answer: the same gold in the record twice.
+-- Takes left unanswered past the wait are forgotten first. That is done here
+-- and not on every click: a click that holds nothing forgets nothing, so
+-- that a take whose answer comes late is still recorded.
 local function HoldTake(mailIndex, take)
+  ForgetUnanswered()
   local shown, total = GetInboxNumItems()
   local asked = { asked = GetTime(), mail = mailIndex, shown = shown, total = total, take = take }
   for index, held in ipairs(takes) do
@@ -93,7 +97,6 @@ ns.On("MAIL_SEND_SUCCESS", function()
 end)
 
 local function Take(mailIndex, paysCharge)
-  ForgetUnanswered()
   local _, _, sender, _, gold, charge, _, _, _, _, _, canReply = GetInboxHeaderInfo(mailIndex)
   -- Only mail from another player can be replied to.
   if not canReply then
@@ -168,5 +171,3 @@ ns.On("MAIL_FAILED", function()
   ForgetUnanswered()
   table.remove(takes, 1)
 end)
-
-ns.On("MAIL_CLOSED", ForgetUnanswered)

@@ -41,6 +41,8 @@ end
 -- or RegisterEvent. Like the game, a frame raises for a name that is not an
 -- event, so a listener for a misspelt event fails here as it would there. A
 -- new name is added once it is known to be one of the game's events.
+-- MAIL_CLOSED is the one name here the addon does not listen for: a check
+-- fires it to show that the mailbox closing forgets nothing.
 local GAME_EVENTS = {}
 for _, event in ipairs({
   "ADDON_LOADED", "AUCTION_HOUSE_AUCTION_CREATED", "AUCTION_HOUSE_POST_ERROR", "BAG_UPDATE",
@@ -1244,20 +1246,35 @@ check("/ahr lists a sent mail", listed("mailed Bob: 20x [Linen Cloth], 0g 5s 0c"
 check("/ahr lists gold collected from mail", listed("collected 0g 3s 0c from Bob's mail"))
 check("/ahr lists a charge paid on mail", listed("paid Carol the 0g 8s 0c charge on a mail"))
 
--- A take the game never answers, then gold taken from auction house mail.
+-- A take is answered after the wait is over, and before the answer comes a
+-- click is made that holds no take. Such a click forgets nothing.
 count = #log
 TakeInboxMoney(1)
 wait(10)
 TakeInboxMoney(3)
 fire("MAIL_SUCCESS")
-check("a take the game never answered is not recorded on the answer to a later take", #log == count)
+check("a take answered late is recorded though gold was taken from auction house mail before the answer",
+  #log == count + 1 and (log[count + 1] or {}).other == "Bob" and (log[count + 1] or {}).gold == 300)
 
+count = #log
+TakeInboxMoney(1)
+wait(6)
+TakeInboxItem(3, 1)
+fire("MAIL_SUCCESS")
+check("a take answered late is recorded once though an item was taken from auction house mail before the answer",
+  #log == count + 1 and (log[count + 1] or {}).kind == "mailCollected" and (log[count + 1] or {}).gold == 300)
+
+-- The mailbox closes before the answer comes. The addon does not listen for
+-- the closing, so this fails if a listener that forgets takes is put back.
+count = #log
 TakeInboxMoney(1)
 wait(10)
 fire("MAIL_CLOSED")
 fire("MAIL_SUCCESS")
-check("a take the game never answered is not recorded after the mailbox closes", #log == count)
+check("a take answered after the mailbox has closed is recorded",
+  #log == count + 1 and (log[count + 1] or {}).other == "Bob" and (log[count + 1] or {}).gold == 300)
 
+count = #log
 TakeInboxMoney(1)
 TakeInboxMoney(3)
 fire("MAIL_SUCCESS")

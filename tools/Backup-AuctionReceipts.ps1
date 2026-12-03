@@ -15,9 +15,13 @@
 # nothing has changed no folder is made. A newest backup that cannot be read
 # gives a warning and a new backup. With -Keep, the oldest backups beyond that
 # number are removed, counting and removing only folders that hold the marker.
-# Nothing is removed in a run that warns of a file the newest backup holds and
-# the game folder no longer does, because an older backup may then hold the
-# only copy of it.
+# An old backup stays when it holds a file, by account folder and file name,
+# that none of the backups being kept holds, and the run says how many stayed
+# for that reason. Nothing at all is removed in a run that warns of any of
+# these, because an older backup may then hold the only copy of a file: a file
+# the newest backup holds and the game folder no longer does, a newest backup
+# that could not be read, a newest backup named for a time later than now, or
+# a backup whose files could not be listed.
 [CmdletBinding()]
 param(
   [Parameter(Mandatory = $true)][string]$GameFolder,
@@ -33,6 +37,14 @@ $marker = 'AuctionReceipts-backup-complete.txt'
 
 function Test-Finished($Folder) {
   Test-Path -LiteralPath (Join-Path $Folder.FullName $marker) -PathType Leaf
+}
+
+# Gives the files a backup folder holds, each as its account folder and file
+# name. The marker is left out, because it is not a file of the game.
+function Get-HeldNames($Folder) {
+  Get-ChildItem -LiteralPath $Folder.FullName -Recurse -File |
+    ForEach-Object { $_.FullName.Substring($Folder.FullName.Length + 1) } |
+    Where-Object { $_ -ne $marker }
 }
 
 # On PowerShell 5.1 Get-FileHash does not obey this script's
@@ -132,7 +144,6 @@ $To = (New-Item -ItemType Directory -Force -Path $To).FullName
 # marker may be missing files, so it is not used.
 $last = @{}
 $held = @()
-$listed = $true
 $unreadable = $false
 $newest = Get-ChildItem -LiteralPath $To -Directory |
   Where-Object { $_.Name -match $shape -and (Test-Finished $_) } |
@@ -141,21 +152,16 @@ if ($newest) {
   # A backup that cannot be read must not stop a new one from being made, so
   # this is a warning. The names are listed before any checksum is read, so
   # they are still known when a file cannot be read.
-  $listed = $false
   try {
-    $held = @(Get-ChildItem -LiteralPath $newest.FullName -Recurse -File |
-      ForEach-Object { $_.FullName.Substring($newest.FullName.Length + 1) } |
-      Where-Object { $_ -ne $marker })
-    $listed = $true
+    $held = @(Get-HeldNames $newest)
     foreach ($name in $held) { $last[$name] = Get-Checksum (Join-Path $newest.FullName $name) }
   } catch {
+    # Whatever part of the reading failed, the backup may be damaged, and an
+    # older backup may then hold the only good copy of a file.
     $unreadable = $true
-    $then = 'so a new backup is made'
-    # Without the list of its files there is no telling whether an older
-    # backup holds the only copy of one.
-    if (-not $listed) { $then += ' and no old backup is removed in this run' }
-    Write-Warning ("The newest backup {0} could not be read, {1}. The system said: {2}" -f
-      $newest.Name, $then, $_.Exception.GetBaseException().Message)
+    Write-Warning (("The newest backup {0} could not be read, so a new backup is made and " +
+      "no old backup is removed in this run. The system said: {1}") -f
+      $newest.Name, $_.Exception.GetBaseException().Message)
   }
 }
 
@@ -175,7 +181,20 @@ foreach ($name in $gone) {
   Write-Warning (("{0} is in the newest backup {1} and no longer in the game folder. " +
     "The new backup will not hold it, so no old backup is removed in this run.") -f $name, $newest.Name)
 }
-$mayRemove = $listed -and $gone.Count -eq 0
+# UTC, so the hour the clocks go back cannot give one name twice.
+$stamp = [DateTime]::UtcNow.ToString('yyyy-MM-dd-HHmmss', [Globalization.CultureInfo]::InvariantCulture)
+# A newest backup with a name later than this run's own was made while the
+# clock was ahead, or the clock is behind now. Every run is compared with it
+# and not with the backup made last, so runs can copy the same files again and
+# again, and removing the oldest by name would swap real history for those
+# copies. All the names have one shape, so comparing them character by
+# character compares their times.
+$ahead = $newest -and [string]::CompareOrdinal($newest.Name, $stamp) -gt 0
+if ($ahead) {
+  Write-Warning (("The newest backup {0} has a name later than the time now, {1}, so a clock is or " +
+    "was wrong. No old backup is removed in this run.") -f $newest.Name, $stamp)
+}
+$mayRemove = -not $unreadable -and -not $ahead -and $gone.Count -eq 0
 $changed = $unreadable -or $gone.Count -gt 0 -or
   @($sources | Where-Object { $last[$_.Name] -ne $_.Hash }).Count -gt 0
 
@@ -183,8 +202,6 @@ $target = $null
 if (-not $changed) {
   Write-Output 'Nothing has changed since the last backup.'
 } else {
-  # UTC, so the hour the clocks go back cannot give one name twice.
-  $stamp = [DateTime]::UtcNow.ToString('yyyy-MM-dd-HHmmss', [Globalization.CultureInfo]::InvariantCulture)
   $target = Join-Path $To $stamp
   if (Test-Path -LiteralPath $target) {
     Write-Error "The backup folder $target already exists. Nothing was copied or removed."
@@ -240,12 +257,51 @@ if ($Keep -gt 0) {
   # The backup this run wrote is never removed, even if a wrong clock once
   # gave an older backup a later name.
   $old = @($finished | Where-Object { $_.FullName -ne $target })
-  # Nothing is removed in a run that could not tell, or has just warned, that
-  # an older backup may hold the only copy of a file.
+  # Nothing is removed in a run that has warned above that an older backup
+  # may hold the only copy of a file.
   $extra = if ($mayRemove) { $finished.Count - $Keep } else { 0 }
-  for ($i = 0; $i -lt $extra; $i++) {
-    Remove-Backup $old[$i].FullName
-    Write-Output ("removed old backup {0}" -f $old[$i].Name)
+  $beyond = @(for ($i = 0; $i -lt $extra; $i++) { $old[$i] })
+  # An old backup stays when it holds a file that no backup being kept holds,
+  # because it may hold the only copy. The old backups are looked at newest
+  # first, so of several that hold such a file the newest stays, and it then
+  # counts as kept for the ones before it. All of this is decided before
+  # anything is removed.
+  $kept = @{}
+  $remove = @()
+  $only = 0
+  try {
+    # With nothing beyond the number to keep, no backup needs to be listed.
+    if ($beyond.Count -gt 0) {
+      foreach ($folder in $finished) {
+        if ($beyond.FullName -contains $folder.FullName) { continue }
+        foreach ($name in (Get-HeldNames $folder)) { $kept[$name] = $true }
+      }
+    }
+    for ($i = $beyond.Count - 1; $i -ge 0; $i--) {
+      $folder = $beyond[$i]
+      $names = @(Get-HeldNames $folder)
+      if (@($names | Where-Object { -not $kept.ContainsKey($_) }).Count -eq 0) {
+        $remove = @($folder) + $remove
+        continue
+      }
+      foreach ($name in $names) { $kept[$name] = $true }
+      $only++
+    }
+  } catch {
+    # Without the list of its files there is no telling which backup holds
+    # the only copy of one. The backup of this run is already made, so this
+    # is a warning, as it is when the newest backup cannot be read.
+    $remove = @()
+    $only = 0
+    Write-Warning (("The files of the backup {0} could not be listed, so no old backup is removed " +
+      "in this run. The system said: {1}") -f $folder.Name, $_.Exception.GetBaseException().Message)
+  }
+  foreach ($folder in $remove) {
+    Remove-Backup $folder.FullName
+    Write-Output ("removed old backup {0}" -f $folder.Name)
+  }
+  if ($only -gt 0) {
+    Write-Output ("old backups left in place because they hold a file that no kept backup holds: {0}" -f $only)
   }
   if ($all.Count -gt $finished.Count) {
     Write-Output ("backup folders without the marker file, left in place: {0}" -f ($all.Count - $finished.Count))

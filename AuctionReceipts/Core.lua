@@ -90,7 +90,9 @@ end
 function ns.Guarded(fn, ...)
   local ok, problem = pcall(fn, ...)
   if not ok then
-    geterrorhandler()(problem)
+    -- The handler can be another addon's and can fail itself. Its failure
+    -- has nowhere left to go, and must not stop the caller either.
+    pcall(geterrorhandler(), problem)
   end
 end
 

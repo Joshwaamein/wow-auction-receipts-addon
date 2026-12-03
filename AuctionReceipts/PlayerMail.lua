@@ -16,17 +16,24 @@ local takes = {}
 -- time an answer takes has not been measured in the game.
 local ANSWER_WAIT = 5
 
--- Forgets the takes the game has left unanswered for longer than the wait,
--- so that none is recorded on the answer to a later one. A take asked for
--- moments ago is kept, since its answer may be on its way.
-local function ForgetUnanswered()
+-- Forgets the takes asked for before the one at place that the game has
+-- left unanswered for longer than the wait. The one at place and any after
+-- it are kept however long they have been held.
+local function ForgetUnansweredBefore(place)
   local waiting = {}
-  for _, held in ipairs(takes) do
-    if GetTime() - held.asked <= ANSWER_WAIT then
+  for index, held in ipairs(takes) do
+    if index >= place or GetTime() - held.asked <= ANSWER_WAIT then
       table.insert(waiting, held)
     end
   end
   takes = waiting
+end
+
+-- Forgets the takes the game has left unanswered for longer than the wait,
+-- so that none is recorded on the answer to a later one. A take asked for
+-- moments ago is kept, since its answer may be on its way.
+local function ForgetUnanswered()
+  ForgetUnansweredBefore(#takes + 1)
 end
 
 -- Whether two held takes are one and the same: a second click on a mail
@@ -111,28 +118,46 @@ hooksecurefunc("AutoLootMailItem", function(mailIndex)
   Take(mailIndex, true)
 end)
 
--- The place of the oldest take an answer can be for. Taking an item reports
--- its id and taking gold reports none, so a report with an id is not the
--- answer to taking gold. Passing over such a take, and not dropping the
--- answer, keeps a charge paid after it from being lost.
+-- Whether an answer can be for a held take. Taking an item reports its id
+-- and taking gold reports none, so a report with an id is not the answer to
+-- taking gold.
+local function CanBeFor(itemID, held)
+  return not (itemID and held.take.kind == "mailCollected")
+end
+
+-- The place of the oldest take an answer can be for. Passing over a take it
+-- cannot be for, and not dropping the answer, keeps a charge paid after it
+-- from being lost.
 local function OldestFor(itemID)
   for index, held in ipairs(takes) do
-    if not (itemID and held.take.kind == "mailCollected") then
+    if CanBeFor(itemID, held) then
+      return index
+    end
+  end
+end
+
+-- The place of the newest take an answer can be for.
+local function NewestFor(itemID)
+  for index = #takes, 1, -1 do
+    if CanBeFor(itemID, takes[index]) then
       return index
     end
   end
 end
 
 ns.On("MAIL_SUCCESS", function(itemID)
+  local newest = NewestFor(itemID)
+  if not newest then
+    return
+  end
   -- The game answers takes in the order they were asked for, so an answer
   -- is for the oldest take still held that it can be for. One held past the
   -- wait is forgotten first, so that this answer is not taken for its own.
-  ForgetUnanswered()
-  local index = OldestFor(itemID)
-  if not index then
-    return
-  end
-  local answered = table.remove(takes, index)
+  -- The newest take the answer can be for is never forgotten: none it could
+  -- be for was asked for after that one, so however late the answer comes it
+  -- is not a later take's.
+  ForgetUnansweredBefore(newest)
+  local answered = table.remove(takes, OldestFor(itemID))
   ns.Record(answered.take.kind, answered.take)
 end)
 

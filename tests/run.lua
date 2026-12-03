@@ -1285,14 +1285,34 @@ check("takes made before the first is answered are all recorded, in the order th
 fire("MAIL_SUCCESS")
 check("an answer with no take left to settle records nothing", #log == count + 3)
 
+-- A take is answered after the wait is over, with none asked for since. The
+-- answer can only be its own.
 count = #log
 TakeInboxMoney(1)
 wait(10)
 fire("MAIL_SUCCESS")
-check("an answer that comes after the wait does not record the take", #log == count)
+check("a take of gold with none asked for after it is recorded however late its answer comes",
+  #log == count + 1 and (log[count + 1] or {}).other == "Bob" and (log[count + 1] or {}).gold == 300)
+
+count = #log
+TakeInboxItem(2, 1)
+wait(10)
+fire("MAIL_SUCCESS", 2841)
+check("a charge paid with none asked for after it is recorded however late its answer comes",
+  #log == count + 1 and (log[count + 1] or {}).kind == "codPaid" and (log[count + 1] or {}).cost == 800)
+
+-- The late answer to an item being taken cannot be for a take of gold.
+count = #log
+TakeInboxMoney(1)
+wait(10)
+fire("MAIL_SUCCESS", 2589)
+fire("MAIL_SUCCESS")
+check("a late answer to an item being taken does not forget a take of gold, which its own answer then records",
+  #log == count + 1 and (log[count + 1] or {}).kind == "mailCollected" and (log[count + 1] or {}).other == "Bob")
 
 -- The first take is never answered. The second is asked for before the wait
 -- is over and answered after it.
+count = #log
 TakeInboxMoney(1)
 wait(3)
 TakeInboxMoney(4)
@@ -1302,6 +1322,17 @@ check("an answer settles the oldest take still inside the wait, not one left una
   #log == count + 1 and (log[count + 1] or {}).other == "Dave")
 fire("MAIL_SUCCESS")
 check("the take left unanswered is not recorded on a later answer", #log == count + 1)
+
+-- Both takes are past the wait when an answer comes.
+count = #log
+TakeInboxMoney(1)
+wait(3)
+TakeInboxMoney(4)
+wait(10)
+fire("MAIL_SUCCESS")
+fire("MAIL_SUCCESS")
+check("with both takes past the wait an answer settles the newer one, and the older one is forgotten",
+  #log == count + 1 and (log[count + 1] or {}).other == "Dave")
 
 count = #log
 TakeInboxItem(2, 1)
@@ -3434,6 +3465,21 @@ do
   check("a delete whose report fails has still gone through, and the record is read afresh after it",
     not reportedWell and #ns.Records() == 1 and ns.Records()[1].cost == 200 and aside(nil, "a hand edit")
       and db.records.note == nil)
+
+  -- The game's error handler fails while the saved record loads. The plain
+  -- list holds something out of place, so the load has a report to make.
+  load_addon({ options = {}, records = { mended(3, 100), note = "a hand edit" } })
+  geterrorhandler = function() return function() error("the error handler failed") end end
+  local loaded = pcall(fire, "ADDON_LOADED", ADDON)
+  geterrorhandler = handler
+  inbox = { { sender = "Bob", subject = "Thanks", money = 300, links = {} } }
+  TakeInboxMoney(1)
+  fire("MAIL_SUCCESS")
+  local kept = ns.Records()
+  check("a load during which the game's error handler fails still sets up the recorders",
+    loaded and #kept == 2 and (kept[2] or {}).kind == "mailCollected")
+  check("nothing saved is lost in such a load, and what was out of place is set aside",
+    (kept[1] or {}).cost == 100 and aside(nil, "a hand edit"))
 
   -- Collecting what is out of place fails part way, as a fault in the game
   -- could make it. Sorting numbers, which only the collecting does, is made

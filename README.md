@@ -62,9 +62,12 @@ Limits:
   or purchase. An answer that comes later than that is not recorded. Five
   seconds is a guess: how long the game takes has not been measured.
 - Gold taken from a mail, or a charge paid on one, is recorded however late
-  the game answers, also after the mailbox has closed. It is forgotten only
-  when more than five seconds have passed and you then take gold or pay a
-  charge on another player's mail, or the game refuses a take.
+  the game answers, also after the mailbox has closed. One left unanswered
+  for more than five seconds is forgotten when you next take gold or pay a
+  charge on a player's mail, when the game answers a later take, or when the
+  game refuses a take. If the game leaves one take unanswered and answers
+  another made within five seconds of it, the answer is put down to the
+  first.
 - A post the game refuses is forgotten when the game says so; the refusal is
   taken to be for the oldest post still waiting. Several takes from mail are
   held in the order asked, and each answer settles the oldest. Taking the same

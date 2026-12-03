@@ -33,7 +33,7 @@ auction house tab, the minimap button and the delete question.
 | `expired` | You collect the returned item | Mail subject |
 | `cancelled` | You collect the returned item | Mail subject |
 | `outbid` | You collect the returned bid | Mail subject |
-| `flight` | Your gold falls after you pick a destination and the flight map closes. A flight that costs nothing is recorded when the map closes | The flight master's price |
+| `flight` | You are seen on the flight, or your gold falls, after you pick a destination. A flight that costs nothing is recorded when the flight map closes | The flight master's price |
 | `repair` | Your gear is repaired and your gold has moved | The fall in the repair bill |
 | `trade` | The game says a trade with another player completed | Both sides as they stood when a player last accepted |
 | `mailSent` | The game says your mail to another player was sent | The mail as you sent it |
@@ -59,10 +59,14 @@ Limits:
   If the game created only some of them, the entry overstates the count.
 - The game is given five seconds to answer a request before the addon stops
   waiting for it: a post to be confirmed, a mail's gold or charge to be taken,
-  a repair in doubt, a flight's cost to be paid after the map closes, and a
-  vendor sale or purchase. An answer that comes later than that is not
-  recorded. Five seconds is a guess: how long the game takes has not been
-  measured.
+  a repair in doubt, and a vendor sale or purchase. An answer that comes later
+  than that is not recorded. Five seconds is a guess: how long the game takes
+  has not been measured.
+- A post the game refuses is forgotten when the game says so. Several takes
+  from mail are held in the order asked, and each answer settles the oldest.
+- A flight with a cost is recorded once you are seen on it, however late.
+  Failing that, it is recorded if your gold falls within five seconds of the
+  flight map closing.
 - `outbid` assumes the returned-bid mail carries no invoice. That has not
   been seen in the game yet.
 - Returned auctions are recognised by the mail subject, using the client's own
@@ -234,7 +238,7 @@ the file when you log out or type `/reload`. `AuctionReceiptsDB` holds:
 - `options`: the choices made in Options, by name. A choice that was never
   changed is absent.
 - `setAside`: anything found where one of the above should have been, and
-  anything found out of place in the plain list.
+  anything found out of place in the plain list or in it that is not an entry.
 - `minimap`: where the minimap button sits, kept by the LibDBIcon library.
 
 A decoder for other tools is three steps: base64, raw Deflate, CBOR. Checked
@@ -322,16 +326,20 @@ What the addon cannot control:
   Backups go to `AuctionReceipts backups` in your Documents folder unless
   `-To` names another place. It runs only when you run it.
 
-  - Close the game first. A file another program has open for writing stops
-    the run with an error, and no backup is kept from that run. The same goes
-    for an account folder that cannot be listed. Finding no saved record at
-    all ends with exit code 1.
+  - Close the game first. A file another program has open for writing, or one
+    that changes while it is being copied, stops the run with an error, and no
+    backup is kept from that run. The same goes for an account folder that
+    cannot be listed. Finding no saved record at all ends with exit code 1.
   - The last step of a backup writes a marker file,
     `AuctionReceipts-backup-complete.txt`, into its folder.
+  - If the newest backup cannot be read, the script warns and makes a new one.
   - `-Keep 60` removes the oldest backups beyond the newest 60. It counts and
     removes only folders that hold the marker, so folders made by the script
     before it wrote one, and anything else in that place, are left alone. It
-    never removes anything in a run that ended with an error.
+    removes nothing in a run that ended with an error before that point, and
+    nothing in a run that warns that a file in the newest backup is gone from
+    the game folder, since an older backup may hold the only copy. A folder
+    whose removal was stopped part way has lost its marker and stays.
   - To restore, close the game and copy a backed-up `AuctionReceipts.lua`
     from the folder of the account it belongs to over the one in that
     account's `SavedVariables`.
@@ -428,7 +436,7 @@ docker run --rm -v "$PWD":/src:ro auction-receipts-tests
 This runs luacheck 1.2.0 and `tests/run.lua` on Lua 5.1, the version the game
 uses, against a stand-in for the game's mail, item, auction, flight, repair,
 trade, vendor, trainer, quest, loot, token, frame, menu and tooltip
-functions. 475 checks. The checks on the charts cover which
+functions. 521 checks. The checks on the charts cover which
 bars are drawn, their colours and their heights against each other, not how
 the chart looks. The stand-ins for the tab and minimap
 libraries only keep what the addon hands them, so the checks do not cover the

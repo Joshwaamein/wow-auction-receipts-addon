@@ -58,10 +58,12 @@ Limits:
 - A post of several items is recorded once, with the quantity you asked for.
   If the game created only some of them, the entry overstates the count.
 - The game is given five seconds to answer a request before the addon stops
-  waiting for it: a post to be confirmed, a mail's gold or charge to be taken,
-  a repair in doubt, and a vendor sale or purchase. An answer that comes later
-  than that is not recorded. Five seconds is a guess: how long the game takes
-  has not been measured.
+  waiting for it: a post to be confirmed, a repair in doubt, and a vendor sale
+  or purchase. An answer that comes later than that is not recorded. Five
+  seconds is a guess: how long the game takes has not been measured.
+- Gold taken from a mail, or a charge paid on one, is recorded however late
+  the game answers, unless another take was asked for in the meantime, the
+  mailbox closed or the game refused a take, more than five seconds on.
 - A post the game refuses is forgotten when the game says so; the refusal is
   taken to be for the oldest post still waiting. Several takes from mail are
   held in the order asked, and each answer settles the oldest. Taking the same
@@ -444,7 +446,7 @@ docker run --rm -v "$PWD":/src:ro auction-receipts-tests
 This runs luacheck 1.2.0 and `tests/run.lua` on Lua 5.1, the version the game
 uses, against a stand-in for the game's mail, item, auction, flight, repair,
 trade, vendor, trainer, quest, loot, token, frame, menu and tooltip
-functions. 534 checks. The checks on the charts cover which
+functions. 540 checks. The checks on the charts cover which
 bars are drawn, their colours and their heights against each other, not how
 the chart looks. The stand-ins for the tab and minimap
 libraries only keep what the addon hands them, so the checks do not cover the

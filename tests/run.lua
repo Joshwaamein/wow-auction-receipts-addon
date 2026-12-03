@@ -126,10 +126,10 @@ UIParent = {}
 -- The game's error handler. What it is given is kept for the checks to read.
 local reported
 function geterrorhandler() return function(problem) table.insert(reported, problem) end end
--- True when exactly one error on that list holds text. The error is taken
--- off the list, as one the check meant to cause. Any error left on the list
--- fails the next check made.
-local function raised(text)
+-- True when exactly one error on that list holds text, or exactly as many as
+-- times when that is given. Those errors are taken off the list, as ones the
+-- check meant to cause. Any error left on the list fails the next check made.
+local function raised(text, times)
   local found, rest = 0, {}
   for _, problem in ipairs(reported) do
     if tostring(problem):find(text, 1, true) then
@@ -139,7 +139,7 @@ local function raised(text)
     end
   end
   reported = rest
-  return found == 1
+  return found == (times or 1)
 end
 -- Defined further down, and used by load_addon before that.
 local check
@@ -908,16 +908,29 @@ fire("AUCTION_HOUSE_AUCTION_CREATED", 9012)
 check("a post the game refused is not recorded on a later post's second confirmation",
   #book == booked + 5 and (book[booked + 5] or {}).unitPrice == 60)
 
-C_AuctionHouse.PostItem(ironBar, 1, 3, nil, 70)
+-- The game answers posts in the order they were asked for, so a refusal is
+-- for the oldest one waiting. The second post here is asked for before the
+-- refusal of the first arrives.
 C_AuctionHouse.PostItem(ironBar, 1, 1, nil, 999)
+C_AuctionHouse.PostItem(ironBar, 1, 3, nil, 70)
 fire("AUCTION_HOUSE_POST_ERROR")
 fire("AUCTION_HOUSE_AUCTION_CREATED", 9013)
 fire("AUCTION_HOUSE_AUCTION_CREATED", 9014)
-check("a refusal forgets only the newest post, and the one made before it is still recorded",
+check("a refusal forgets only the oldest post waiting, and the one asked for after it is still recorded",
   #book == booked + 6 and (book[booked + 6] or {}).unitPrice == 70)
 
 fire("AUCTION_HOUSE_POST_ERROR")
 check("a refusal with no post waiting changes nothing", #book == booked + 6)
+
+C_AuctionHouse.PostItem(ironBar, 1, 1, nil, 999)
+C_AuctionHouse.PostItem(ironBar, 1, 4, nil, 80)
+C_AuctionHouse.PostItem(ironBar, 1, 5, nil, 90)
+fire("AUCTION_HOUSE_POST_ERROR")
+fire("AUCTION_HOUSE_AUCTION_CREATED", 9015)
+fire("AUCTION_HOUSE_AUCTION_CREATED", 9016)
+fire("AUCTION_HOUSE_AUCTION_CREATED", 9017)
+check("with three posts waiting a refusal forgets the oldest and both the others are recorded",
+  #book == booked + 8 and (book[booked + 7] or {}).unitPrice == 90 and (book[booked + 8] or {}).unitPrice == 80)
 
 -- Flights
 local log = AuctionReceiptsDB.records
@@ -1309,6 +1322,72 @@ check("the take of gold passed over is still recorded on its own answer",
   #log == count + 2 and (log[count + 2] or {}).kind == "mailCollected")
 fire("MAIL_SUCCESS", 2841)
 check("a further answer to an item being taken then finds nothing to settle", #log == count + 2)
+
+-- The same mail's gold or charge is asked for twice before the game answers,
+-- as a second click gives.
+count = #log
+TakeInboxMoney(1)
+TakeInboxMoney(1)
+fire("MAIL_SUCCESS")
+fire("MAIL_SUCCESS")
+check("gold asked for twice from one mail before the answer is recorded once",
+  #log == count + 1 and (log[count + 1] or {}).other == "Bob" and (log[count + 1] or {}).gold == 300)
+
+count = #log
+TakeInboxItem(2, 1)
+AutoLootMailItem(2)
+fire("MAIL_SUCCESS", 2841)
+fire("MAIL_SUCCESS", 2841)
+check("a charge asked for twice on one mail before the answer is recorded once",
+  #log == count + 1 and (log[count + 1] or {}).kind == "codPaid" and (log[count + 1] or {}).cost == 800)
+
+count = #log
+TakeInboxMoney(1)
+TakeInboxMoney(4)
+TakeInboxMoney(1)
+fire("MAIL_SUCCESS")
+fire("MAIL_SUCCESS")
+fire("MAIL_SUCCESS")
+check("a take asked for again keeps its place in the order, ahead of a take asked for after it",
+  #log == count + 2 and (log[count + 1] or {}).other == "Bob" and (log[count + 2] or {}).other == "Dave")
+
+count = #log
+TakeInboxMoney(1)
+TakeInboxMoney(1)
+fire("MAIL_FAILED")
+fire("MAIL_SUCCESS")
+check("a refusal of a take asked for twice leaves no spare to be recorded on a later answer", #log == count)
+
+count = #log
+TakeInboxMoney(1)
+wait(3)
+TakeInboxMoney(1)
+wait(3)
+fire("MAIL_SUCCESS")
+check("a take asked for again is given the whole wait again, and is recorded once when answered inside it",
+  #log == count + 1 and (log[count + 1] or {}).other == "Bob")
+fire("MAIL_SUCCESS")
+check("and nothing more is recorded on a further answer", #log == count + 1)
+
+-- An answered mail leaves the inbox, and the mails after it move up one
+-- place. A take is then asked for at the place where another still waits,
+-- for a mail that reads the same as the one waiting.
+count = #log
+inbox = {
+  { sender = "Bob", subject = "Thanks", money = 300, links = {} },
+  { sender = "Dave", subject = "Rent", money = 450, links = {} },
+  { sender = "Dave", subject = "Rent", money = 450, links = {} },
+}
+TakeInboxMoney(1)
+TakeInboxMoney(2)
+fire("MAIL_SUCCESS")
+table.remove(inbox, 1)
+TakeInboxMoney(2)
+fire("MAIL_SUCCESS")
+fire("MAIL_SUCCESS")
+check("a take for a different mail that has moved into a waiting take's place does not replace it",
+  #log == count + 3 and (log[count + 1] or {}).other == "Bob" and (log[count + 2] or {}).other == "Dave"
+    and (log[count + 3] or {}).other == "Dave")
 
 count = #log
 inbox = { { sender = "Bob", subject = "Auction expired: Linen Cloth (20)", links = { "[Linen Cloth]" } } }
@@ -3020,16 +3099,22 @@ do
   time = os.time
 
   -- Without the game's packing functions the record stays a plain list.
+  -- What is in it that is not an entry is set aside as the list is mended.
   packing.on = false
   local plain = { entry("repair", 9, 3, { cost = 100 }), "not an entry", entry("flight", 9, 4, { to = "A", cost = 5 }) }
   load_addon({ records = plain })
   fire("ADDON_LOADED", ADDON)
+  local toldPlain = raised("1 things in the plain list were out of place and have been set aside")
   check("without the packing functions the entries stay in the plain list",
-    #AuctionReceiptsDB.records == 3 and next(AuctionReceiptsDB.months) == nil and #reported == 0)
-  check("something in the list that is not an entry is not shown", #ns.Records() == 2)
-  check("entries can be deleted from the plain list, which keeps what is not an entry",
-    ns.Delete({ plain[1] }) == 1 and #ns.Records() == 1 and #AuctionReceiptsDB.records == 2
-      and AuctionReceiptsDB.records[1] == "not an entry")
+    #AuctionReceiptsDB.records == 2 and AuctionReceiptsDB.records[1] == plain[1]
+      and AuctionReceiptsDB.records[2] == plain[3] and next(AuctionReceiptsDB.months) == nil)
+  check("something in the list that is not an entry is set aside and not shown, and the player is told",
+    #ns.Records() == 2 and #AuctionReceiptsDB.setAside == 1 and AuctionReceiptsDB.setAside[1] == "not an entry"
+      and toldPlain)
+  check("entries can be deleted from the plain list, which leaves what was set aside where it is",
+    ns.Delete({ plain[1] }) == 1 and #ns.Records() == 1 and #AuctionReceiptsDB.records == 1
+      and AuctionReceiptsDB.records[1] == plain[3] and AuctionReceiptsDB.setAside[1] == "not an entry"
+      and #reported == 0)
   packing.on = true
 end
 
@@ -3233,7 +3318,8 @@ check("what is found in place of the saved choices is set aside",
     and AuctionReceiptsDB.setAside[1] == "not a table" and ns.Option("record Loot"))
 
 -- A plain list with a gap in it, or with something under a key that is not a
--- place in a list. What a rebuild of the list cannot carry over is set aside.
+-- place in a list. The list is mended as the saved data loads: every entry
+-- stays, in order, and only what is not an entry in a place is set aside.
 do
   local function mended(day, cost)
     return { kind = "repair", time = noon(2026, 9, day), char = "Tester", cost = cost }
@@ -3250,20 +3336,41 @@ do
   load_addon({ records = { mended(3, 100), nil, mended(5, 300), note = "a hand edit" } })
   fire("ADDON_LOADED", ADDON)
   local db = AuctionReceiptsDB
-  local told = raised("2 things in the plain list were out of place and have been set aside")
-  check("at load, an entry after a gap in the plain list is set aside and not dropped",
-    #ns.Records() == 1 and ns.Records()[1].cost == 100 and aside("cost", 300) and next(db.records) == nil)
-  check("so is what was under a key that is not a place in the list", aside(nil, "a hand edit"))
+  local told = raised("1 things in the plain list were out of place and have been set aside")
+  check("at load, an entry after a gap in the plain list is kept and shown, after the one before the gap",
+    #ns.Records() == 2 and ns.Records()[1].cost == 100 and ns.Records()[2].cost == 300
+      and not aside("cost", 300) and next(db.records) == nil)
+  check("what was under a key that is not a place in the list is set aside, and nothing else is",
+    aside(nil, "a hand edit") and #db.setAside == 1)
   check("the player is told that something was set aside", told)
   load_addon(saved_again(db))
   fire("ADDON_LOADED", ADDON)
-  check("after a reload what was set aside is still there, and the record holds its entry once",
-    #ns.Records() == 1 and aside("cost", 300) and aside(nil, "a hand edit") and #AuctionReceiptsDB.setAside == 2)
+  check("after a reload what was set aside is still there, and the record holds each entry once",
+    #ns.Records() == 2 and aside(nil, "a hand edit") and #AuctionReceiptsDB.setAside == 1 and #reported == 0)
 
   packing.on = false
-  local holed = { mended(3, 100), mended(4, 200), nil, mended(6, 400) }
+  local holed = { mended(3, 100), mended(4, 200), nil, mended(6, 400), [7.5] = "half a place", [0] = mended(9, 700) }
   load_addon({ records = holed })
   fire("ADDON_LOADED", ADDON)
+  db = AuctionReceiptsDB
+  local toldHoled = raised("2 things in the plain list were out of place and have been set aside")
+  check("without the game's packing functions a plain list with a gap is mended at load, every entry kept in order",
+    #db.records == 3 and db.records[1] == holed[1] and db.records[2] == holed[2] and db.records[3] == holed[4]
+      and #ns.Records() == 3 and ns.Records()[3].cost == 400)
+  check("what was under a number that is not a place is set aside, in the order of the numbers",
+    #db.setAside == 2 and db.setAside[1] == holed[0] and db.setAside[2] == "half a place" and toldHoled)
+  ns.Record("repair", { cost = 500 })
+  check("an entry recorded after the mending joins the end of the list and is shown",
+    #db.records == 4 and #ns.Records() == 4 and ns.Records()[4].cost == 500)
+  check("a delete from the mended list removes what was asked for and sets nothing more aside",
+    ns.Delete({ holed[1] }) == 1 and #ns.Records() == 3 and #db.setAside == 2 and #reported == 0)
+
+  -- The backstop: a list damaged after the load, which the mending cannot
+  -- have seen. A delete still collects what sits past the gap.
+  load_addon({ records = {} })
+  fire("ADDON_LOADED", ADDON)
+  holed = { mended(3, 100), mended(4, 200), nil, mended(6, 400) }
+  AuctionReceiptsDB.records = holed
   local gone = ns.Delete({ holed[1] })
   check("a delete from a plain list with a gap counts what went and sets aside what was past the gap",
     gone == 1 and #AuctionReceiptsDB.records == 1 and AuctionReceiptsDB.records[1].cost == 200
@@ -3271,9 +3378,10 @@ do
 
   -- A new entry is put past the gap, which is where the length the language
   -- gives for such a list ends.
-  local gapped = { mended(3, 100), mended(4, 200), nil, mended(6, 400) }
-  load_addon({ records = gapped })
+  load_addon({ records = {} })
   fire("ADDON_LOADED", ADDON)
+  local gapped = { mended(3, 100), mended(4, 200), nil, mended(6, 400) }
+  AuctionReceiptsDB.records = gapped
   local shown = ns.Records()
   ns.Record("repair", { cost = 500 })
   check("an entry that joins a plain list past a gap is kept, and a later look reads the list no further than before",
@@ -3309,9 +3417,9 @@ do
 
   load_addon({ options = {}, records = { nil, mended(5, 300) } })
   fire("ADDON_LOADED", ADDON)
-  check("an entry after a gap at the very start of the plain list is set aside too",
-    next(AuctionReceiptsDB.records) == nil and aside("cost", 300)
-      and raised("1 things in the plain list were out of place and have been set aside"))
+  check("an entry after a gap at the very start of the plain list is kept and shown, and nothing is set aside",
+    next(AuctionReceiptsDB.records) == nil and #ns.Records() == 1 and ns.Records()[1].cost == 300
+      and AuctionReceiptsDB.setAside == nil and #reported == 0)
 
   -- The game's error handler fails as a delete reports what it set aside.
   load_addon({ options = {}, records = { mended(3, 100), mended(4, 200) } })
@@ -3358,7 +3466,7 @@ do
   db = AuctionReceiptsDB
   check("a load that fails while collecting what is out of place writes no month and leaves the plain list whole",
     next(db.months) == nil and db.records == unpacked and unpacked[1].cost == 100 and unpacked[2].cost == 200
-      and unpacked[4].cost == 400 and db.setAside == nil and #ns.Records() == 2 and raised("sorting failed"))
+      and unpacked[4].cost == 400 and db.setAside == nil and #ns.Records() == 2 and raised("sorting failed", 2))
 end
 
 -- A month's text that unpacks to something other than a clean list of

@@ -64,11 +64,12 @@ ns.On("AUCTION_HOUSE_AUCTION_CREATED", function()
   end
 end)
 
--- The game says it refused a post. The refusal names no post, so it is
--- taken to be for the newest one waiting, as a confirmation is. Left held,
--- that post would be recorded on a later post's second confirmation.
+-- The game says it refused a post. The refusal names no post. The game
+-- answers posts in the order they were asked for, so it is taken to be for
+-- the oldest one waiting. Removing the newest would drop a real post asked
+-- for before the refusal arrived, and record the refused one in its place.
 ns.On("AUCTION_HOUSE_POST_ERROR", function()
-  table.remove(held)
+  table.remove(held, 1)
 end)
 
 ns.On("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", function(interaction)

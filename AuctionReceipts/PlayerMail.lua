@@ -7,9 +7,9 @@ local _, ns = ...
 -- The mail most recently sent, held until the game answers.
 local sending
 -- The gold taken and the charges paid that the game has yet to answer, in
--- the order they were asked for. Each keeps when it was asked for beside
--- what will be recorded. Holding only the latest would lose a take when a
--- second is made before the first is answered.
+-- the order they were asked for. Each keeps when it was asked for and which
+-- mail it is for beside what will be recorded. Holding only the latest would
+-- lose a take when a second is made before the first is answered.
 local takes = {}
 
 -- How long, in seconds, the game is given to answer a take. A guess: the
@@ -29,8 +29,30 @@ local function ForgetUnanswered()
   takes = waiting
 end
 
-local function HoldTake(take)
-  table.insert(takes, { asked = GetTime(), take = take })
+-- Whether two held takes are one and the same: a second click on a mail
+-- before the game answered the first. A mail moves up a place when one
+-- before it leaves the inbox, so the place alone could be another mail's.
+-- The inbox must hold what it did, by both of the game's counts, and the
+-- take must read the same. When in doubt the two are kept apart, so that no
+-- real take is lost.
+local function IsSameTake(a, b)
+  return a.mail == b.mail and a.shown == b.shown and a.total == b.total and a.take.kind == b.take.kind
+    and a.take.other == b.take.other and a.take.gold == b.take.gold and a.take.cost == b.take.cost
+end
+
+-- Holds a take with the mail it is for. One asked for again takes the place
+-- of the one waiting, where it stood in the order. Holding both would leave
+-- a spare to be recorded on a later answer: the same gold in the record twice.
+local function HoldTake(mailIndex, take)
+  local shown, total = GetInboxNumItems()
+  local asked = { asked = GetTime(), mail = mailIndex, shown = shown, total = total, take = take }
+  for index, held in ipairs(takes) do
+    if IsSameTake(held, asked) then
+      takes[index] = asked
+      return
+    end
+  end
+  table.insert(takes, asked)
 end
 
 local function Attachments()
@@ -71,9 +93,9 @@ local function Take(mailIndex, paysCharge)
     return
   end
   if paysCharge and charge > 0 then
-    HoldTake({ kind = "codPaid", other = sender, cost = charge })
+    HoldTake(mailIndex, { kind = "codPaid", other = sender, cost = charge })
   elseif not paysCharge and gold > 0 then
-    HoldTake({ kind = "mailCollected", other = sender, gold = gold })
+    HoldTake(mailIndex, { kind = "mailCollected", other = sender, gold = gold })
   end
 end
 

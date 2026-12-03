@@ -145,6 +145,39 @@ local function ReportSetAside(count)
   end
 end
 
+-- Whether key is a place a list can have: a whole number of 1 or more.
+local function IsPlace(key)
+  return type(key) == "number" and key >= 1 and key % 1 == 0
+end
+
+-- The entries a damaged plain list holds, in the order of their places, and
+-- everything else it holds: what is under a number first, in order, then
+-- what is under any other key.
+local function Sift(list)
+  local places, numbered, entries, strays = {}, {}, {}, {}
+  for key, value in pairs(list) do
+    if IsPlace(key) and type(value) == "table" then
+      table.insert(places, key)
+    elseif type(key) == "number" then
+      table.insert(numbered, key)
+    end
+  end
+  table.sort(places)
+  table.sort(numbered)
+  for _, key in ipairs(places) do
+    table.insert(entries, list[key])
+  end
+  for _, key in ipairs(numbered) do
+    table.insert(strays, list[key])
+  end
+  for key, value in pairs(list) do
+    if type(key) ~= "number" then
+      table.insert(strays, value)
+    end
+  end
+  return entries, strays
+end
+
 -- Moves the entries waiting in the plain list into the text of their months.
 local function Fold()
   local saved = AuctionReceiptsDB
@@ -213,6 +246,25 @@ local function IsCleanList(list)
     held = held + 1
   end
   return held == Places(list)
+end
+
+-- Mends the plain list when it has come back from disk damaged: with a gap
+-- in it, or holding something that is not an entry. Run once the saved
+-- record has loaded, before anything reads the list, whether or not the
+-- game's packing functions are there. Every entry stays, in the order it was
+-- in, so one past a gap is still shown. The rest is set aside. A list
+-- damaged after this is handled by the collecting in Fold and in a delete.
+function ns.MendRecords()
+  local saved = AuctionReceiptsDB
+  if IsCleanList(saved.records) then
+    return
+  end
+  -- All that can fail is done before anything saved is changed, and what is
+  -- set aside is saved before the list it came from is let go.
+  local entries, strays = Sift(saved.records)
+  SetAsideAll(strays)
+  saved.records = entries
+  ReportSetAside(#strays)
 end
 
 -- Reads the saved months, then folds in what was waiting. Run once the

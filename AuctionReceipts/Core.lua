@@ -130,6 +130,10 @@ frame:SetScript("OnEvent", function(self, event, ...)
         table.insert(saved.setAside, value)
       end
     end
+    -- A list of entries that came back from disk with a gap in it, or with
+    -- something in it that is not an entry, is mended before anything reads
+    -- it. Read as it is, the entries past the gap would not be shown.
+    ns.Guarded(ns.MendRecords)
     -- Reads the months kept as packed text. A failure there leaves what is
     -- saved alone, and must not stop the recorders being set up below.
     ns.Guarded(ns.LoadArchive)

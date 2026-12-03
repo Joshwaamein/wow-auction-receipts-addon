@@ -43,11 +43,13 @@ end
 -- new name is added once it is known to be one of the game's events.
 local GAME_EVENTS = {}
 for _, event in ipairs({
-  "ADDON_LOADED", "AUCTION_HOUSE_AUCTION_CREATED", "BAG_UPDATE", "CHAT_MSG_COMBAT_FACTION_CHANGE",
-  "CHAT_MSG_SYSTEM", "CLOSE_INBOX_ITEM", "GUILDBANK_UPDATE_MONEY", "ITEM_LOCKED", "ITEM_UNLOCKED", "LOOT_CLOSED",
+  "ADDON_LOADED", "AUCTION_HOUSE_AUCTION_CREATED", "AUCTION_HOUSE_POST_ERROR", "BAG_UPDATE",
+  "CHAT_MSG_COMBAT_FACTION_CHANGE", "CHAT_MSG_SYSTEM", "CLOSE_INBOX_ITEM", "GUILDBANK_UPDATE_MONEY", "ITEM_LOCKED",
+  "ITEM_UNLOCKED", "LOOT_CLOSED",
   "LOOT_OPENED", "LOOT_READY", "LOOT_SLOT_CHANGED", "LOOT_SLOT_CLEARED", "MAIL_CLOSED", "MAIL_FAILED",
   "MAIL_INBOX_UPDATE", "MAIL_SEND_SUCCESS", "MAIL_SUCCESS", "MERCHANT_UPDATE",
-  "PLAYER_INTERACTION_MANAGER_FRAME_HIDE", "PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "PLAYER_LEAVING_WORLD",
+  "PLAYER_CONTROL_LOST", "PLAYER_INTERACTION_MANAGER_FRAME_HIDE", "PLAYER_INTERACTION_MANAGER_FRAME_SHOW",
+  "PLAYER_LEAVING_WORLD",
   "PLAYER_LOGIN", "PLAYER_MONEY", "QUEST_CURRENCY_LOOT_RECEIVED", "QUEST_LOOT_RECEIVED", "QUEST_TURNED_IN",
   "SHOW_LOOT_TOAST", "TOKEN_BUY_CONFIRM_REQUIRED", "TOKEN_BUY_RESULT", "TRADE_ACCEPT_UPDATE", "TRADE_SHOW",
   "TRAINER_UPDATE", "UI_INFO_MESSAGE", "UNIT_SPELLCAST_SENT", "UPDATE_INVENTORY_DURABILITY",
@@ -306,8 +308,10 @@ function GetBuybackItemInfo(index) return buyback[index].name, "icon", buyback[i
 function GetBuybackItemLink(index) return buyback[index].link end
 
 -- Flight masters and repairs. The interaction numbers are the client's.
-local taxiNodes, money, repairCost
+local taxiNodes, money, repairCost, onTaxi
 Enum.PlayerInteractionType = { Merchant = 5, TaxiNode = 6, Trainer = 7, Auctioneer = 21 }
+-- Whether a unit is on a flight. Only the character flies here.
+function UnitOnTaxi(unit) return unit == "player" and onTaxi end
 function NumTaxiNodes() return #taxiNodes end
 function TaxiNodeGetType(slot) return taxiNodes[slot].type end
 function TaxiNodeName(slot) return taxiNodes[slot].name end
@@ -336,7 +340,14 @@ C_Timer = { After = function(delay, fn) table.insert(timers, { at = now + delay,
 
 -- Quests and reputation. The message formats are the client's English ones.
 local questTitles
-local SECRET = {} -- Stands for text the game will not let an addon read.
+-- Stands for a value the game will not let an addon read. Adding to one or
+-- comparing it raises an error, as it does in the game.
+local SECRET = setmetatable({}, {
+  __add = function() error("attempt to perform arithmetic on a secret value", 2) end,
+  __sub = function() error("attempt to perform arithmetic on a secret value", 2) end,
+  __lt = function() error("attempt to compare a secret value", 2) end,
+  __le = function() error("attempt to compare a secret value", 2) end,
+})
 FACTION_STANDING_INCREASED = "Reputation with %s increased by %d."
 FACTION_STANDING_INCREASED_ACCOUNT_WIDE = "Your Account's reputation with %s increased by %d."
 FACTION_STANDING_DECREASED = "Reputation with %s decreased by %d."
@@ -580,7 +591,7 @@ local function load_addon(saved)
   AuctionReceiptsDB, SlashCmdList = saved, {}
   inbox, printed, ns, activeRules = {}, {}, {}, {}
   frames, named, menu, tooltipCalls, UISpecialFrames = {}, {}, nil, {}, {}
-  taxiNodes, money, repairCost = {}, 0, 0
+  taxiNodes, money, repairCost, onTaxi = {}, 0, 0, false
   reported = {}
   -- Everything else a check can set goes back to how it started, so that no
   -- check passes on what an earlier one left behind.
@@ -888,6 +899,26 @@ fire(HIDE, AUCTIONEER)
 fire("AUCTION_HOUSE_AUCTION_CREATED", 9010)
 check("a post never confirmed is dropped when the auction house closes", #book == booked + 4)
 
+-- The game refuses a post and says so, then a later post creates two auctions.
+C_AuctionHouse.PostItem(ironBar, 1, 1, nil, 999)
+fire("AUCTION_HOUSE_POST_ERROR")
+C_AuctionHouse.PostItem(ironBar, 1, 2, nil, 60)
+fire("AUCTION_HOUSE_AUCTION_CREATED", 9011)
+fire("AUCTION_HOUSE_AUCTION_CREATED", 9012)
+check("a post the game refused is not recorded on a later post's second confirmation",
+  #book == booked + 5 and (book[booked + 5] or {}).unitPrice == 60)
+
+C_AuctionHouse.PostItem(ironBar, 1, 3, nil, 70)
+C_AuctionHouse.PostItem(ironBar, 1, 1, nil, 999)
+fire("AUCTION_HOUSE_POST_ERROR")
+fire("AUCTION_HOUSE_AUCTION_CREATED", 9013)
+fire("AUCTION_HOUSE_AUCTION_CREATED", 9014)
+check("a refusal forgets only the newest post, and the one made before it is still recorded",
+  #book == booked + 6 and (book[booked + 6] or {}).unitPrice == 70)
+
+fire("AUCTION_HOUSE_POST_ERROR")
+check("a refusal with no post waiting changes nothing", #book == booked + 6)
+
 -- Flights
 local log = AuctionReceiptsDB.records
 local MERCHANT, TAXI = Enum.PlayerInteractionType.Merchant, Enum.PlayerInteractionType.TaxiNode
@@ -952,6 +983,59 @@ money = 690
 fire("PLAYER_MONEY")
 check("a flight paid for just after the flight map closes is recorded",
   #log == count + 3 and (log[count + 3] or {}).to == "Ironforge")
+
+-- The character is seen on the flight, and the game is slow to report its
+-- gold or never does.
+TakeTaxiNode(2)
+fire(HIDE, TAXI)
+onTaxi = true
+fire("PLAYER_CONTROL_LOST")
+check("a flight whose cost is never reported is recorded once the character is on it",
+  #log == count + 4 and (log[count + 4] or {}).cost == 110)
+money = 580
+fire("PLAYER_MONEY")
+check("the gold of a flight already recorded adds nothing", #log == count + 4)
+onTaxi = false
+
+TakeTaxiNode(2)
+fire(HIDE, TAXI)
+wait(10)
+onTaxi, money = true, 470
+fire("PLAYER_MONEY")
+check("a flight whose cost is reported late is recorded when the character is on it", #log == count + 5)
+onTaxi = false
+
+TakeTaxiNode(2)
+onTaxi = true
+fire(HIDE, TAXI)
+check("a flight the character is already on when the flight map closes is recorded", #log == count + 6)
+onTaxi = false
+
+-- The character loses control for another reason, such as a stun.
+TakeTaxiNode(2)
+fire(HIDE, TAXI)
+fire("PLAYER_CONTROL_LOST")
+wait(10)
+fire("PLAYER_CONTROL_LOST")
+onTaxi = true
+fire("PLAYER_CONTROL_LOST")
+check("a flight the game refused is not recorded when the character loses control or flies later",
+  #log == count + 6)
+onTaxi = false
+fire("PLAYER_CONTROL_LOST")
+check("losing control with no flight picked records nothing", #log == count + 6)
+
+-- A client that cannot say whether the character is on a flight.
+local unitOnTaxi = UnitOnTaxi
+UnitOnTaxi = nil
+TakeTaxiNode(2)
+fire(HIDE, TAXI)
+fire("PLAYER_CONTROL_LOST")
+check("without the game's word on flights, losing control records nothing", #log == count + 6)
+money = 360
+fire("PLAYER_MONEY")
+check("without the game's word on flights, a flight is still recorded when its gold falls", #log == count + 7)
+UnitOnTaxi = unitOnTaxi
 
 -- Repairs
 count = #log
@@ -1173,10 +1257,64 @@ local charged = log[count + 2] or {}
 check("a charge paid by taking the item from a player's mail is recorded with who was paid",
   #log == count + 2 and charged.kind == "codPaid" and charged.other == "Carol" and charged.cost == 800)
 
+-- Two takes are made before the game answers the first.
+count = #log
+table.insert(inbox, { sender = "Dave", subject = "Rent", money = 450, links = {} })
+TakeInboxMoney(1)
+TakeInboxMoney(4)
+TakeInboxItem(2, 1)
+fire("MAIL_SUCCESS")
+fire("MAIL_SUCCESS")
+fire("MAIL_SUCCESS", 2841)
+check("takes made before the first is answered are all recorded, in the order they were asked for",
+  #log == count + 3 and (log[count + 1] or {}).other == "Bob" and (log[count + 2] or {}).other == "Dave"
+    and (log[count + 3] or {}).kind == "codPaid")
+fire("MAIL_SUCCESS")
+check("an answer with no take left to settle records nothing", #log == count + 3)
+
+count = #log
+TakeInboxMoney(1)
+wait(10)
+fire("MAIL_SUCCESS")
+check("an answer that comes after the wait does not record the take", #log == count)
+
+-- The first take is never answered. The second is asked for before the wait
+-- is over and answered after it.
+TakeInboxMoney(1)
+wait(3)
+TakeInboxMoney(4)
+wait(3)
+fire("MAIL_SUCCESS")
+check("an answer settles the oldest take still inside the wait, not one left unanswered before it",
+  #log == count + 1 and (log[count + 1] or {}).other == "Dave")
+fire("MAIL_SUCCESS")
+check("the take left unanswered is not recorded on a later answer", #log == count + 1)
+
+count = #log
+TakeInboxItem(2, 1)
+TakeInboxMoney(1)
+fire("MAIL_FAILED", 2841)
+fire("MAIL_SUCCESS")
+check("a refusal forgets the oldest take, and the take after it is still recorded",
+  #log == count + 1 and (log[count + 1] or {}).kind == "mailCollected" and (log[count + 1] or {}).other == "Bob")
+
+count = #log
+TakeInboxMoney(1)
+TakeInboxItem(2, 1)
+fire("MAIL_SUCCESS", 2841)
+check("the answer to an item being taken passes over a take of gold and settles the charge asked for after it",
+  #log == count + 1 and (log[count + 1] or {}).kind == "codPaid")
+fire("MAIL_SUCCESS")
+check("the take of gold passed over is still recorded on its own answer",
+  #log == count + 2 and (log[count + 2] or {}).kind == "mailCollected")
+fire("MAIL_SUCCESS", 2841)
+check("a further answer to an item being taken then finds nothing to settle", #log == count + 2)
+
+count = #log
 inbox = { { sender = "Bob", subject = "Auction expired: Linen Cloth (20)", links = { "[Linen Cloth]" } } }
 fire("MAIL_INBOX_UPDATE")
 close_mail(1)
-check("a player's mail with the subject of a returned auction is not recorded as one", #log == count + 2)
+check("a player's mail with the subject of a returned auction is not recorded as one", #log == count)
 
 -- Selling to a vendor
 local SHOW = "PLAYER_INTERACTION_MANAGER_FRAME_SHOW"
@@ -1989,6 +2127,65 @@ do
   check("a slot that holds a different item in the next loot window is recorded as that item",
     #log == start + 7 and tusk.source == "Rockhide Boar" and #tuskItems == 1
       and tuskItems[1].link == "[Boar Tusk]" and tuskItems[1].count == 1)
+end
+
+-- Amounts the game hides. Adding to one or comparing it raises an error.
+do
+  local start = #log
+  lootWindow = {
+    { slotType = ITEM, link = "[Wolf Fang]", count = 2, sources = { WOLF, SECRET } },
+    { slotType = MONEY, count = 40, sources = { WOLF, 40 } },
+  }
+  fire("LOOT_READY", false)
+  take(1)
+  take(2)
+  fire("LOOT_CLOSED")
+  local wolf = log[start + 1] or {}
+  check("a hidden amount does not stop the rest of the loot window being read",
+    #log == start + 1 and wolf.gold == 40 and #(wolf.items or {}) == 1)
+  check("a hidden amount is kept as the game gave it", ((wolf.items or {})[1] or {}).count == SECRET)
+
+  lootWindow = { { slotType = MONEY, count = 9, sources = { BOAR, SECRET } } }
+  fire("LOOT_READY", false)
+  take(1)
+  fire("LOOT_CLOSED")
+  check("a hidden amount of coins is kept as the game gave it",
+    #log == start + 2 and (log[start + 2] or {}).gold == SECRET)
+
+  -- One creature's hidden share leaves the slot before the rest.
+  lootWindow = { { slotType = ITEM, link = "[Wolf Fang]", count = 3, sources = { WOLF, SECRET, BOAR, 1 } } }
+  fire("LOOT_READY", false)
+  lootWindow[1] = { slotType = ITEM, link = "[Wolf Fang]", count = 1, sources = { BOAR, 1 } }
+  fire("LOOT_SLOT_CHANGED", 1)
+  fire("LOOT_READY", false)
+  take(1)
+  fire("LOOT_CLOSED")
+  local wolfShare, boarShare = log[start + 3] or {}, log[start + 4] or {}
+  check("a hidden share that leaves a slot before the rest is still recorded for what it came from",
+    #log == start + 4 and wolfShare.source == "Gray Wolf" and ((wolfShare.items or {})[1] or {}).count == SECRET
+      and boarShare.source == "Rockhide Boar" and ((boarShare.items or {})[1] or {}).count == 1)
+
+  -- A new window is reported with no word that the last one closed.
+  lootWindow = { { slotType = ITEM, link = "[Wolf Fang]", count = 2, sources = { WOLF, SECRET } } }
+  fire("LOOT_READY", false)
+  lootWindow = { { slotType = ITEM, link = "[Wolf Fang]", count = 1, sources = { BOAR, SECRET } } }
+  fire("LOOT_READY", false)
+  take(1)
+  fire("LOOT_CLOSED")
+  check("a hidden amount left in one loot window is not counted as taken from the next",
+    #log == start + 5 and (log[start + 5] or {}).source == "Rockhide Boar")
+
+  -- A client that cannot say what is hidden hides nothing.
+  local hides = issecretvalue
+  issecretvalue = nil
+  lootWindow = { { slotType = ITEM, link = "[Peacebloom]", count = 2, sources = { HERB, 2 } } }
+  fire("LOOT_READY", false)
+  take(1)
+  fire("LOOT_CLOSED")
+  issecretvalue = hides
+  check("what a slot's loot came from is read on a client that cannot say what is hidden",
+    #log == start + 6 and (((log[start + 6] or {}).items or {})[1] or {}).count == 2)
+  check("nothing failed while reading hidden amounts", #reported == 0)
 end
 
 -- WoW Tokens
@@ -3071,7 +3268,97 @@ do
   check("a delete from a plain list with a gap counts what went and sets aside what was past the gap",
     gone == 1 and #AuctionReceiptsDB.records == 1 and AuctionReceiptsDB.records[1].cost == 200
       and aside("cost", 400) and raised("1 things in the plain list were out of place and have been set aside"))
+
+  -- A new entry is put past the gap, which is where the length the language
+  -- gives for such a list ends.
+  local gapped = { mended(3, 100), mended(4, 200), nil, mended(6, 400) }
+  load_addon({ records = gapped })
+  fire("ADDON_LOADED", ADDON)
+  local shown = ns.Records()
+  ns.Record("repair", { cost = 500 })
+  check("an entry that joins a plain list past a gap is kept, and a later look reads the list no further than before",
+    (gapped[5] or {}).cost == 500 and ns.Records() == shown and #shown == 2)
+  check("a delete reads the list the same way, and sets aside all that was past the gap",
+    ns.Delete({ gapped[1] }) == 1 and #ns.Records() == 1 and aside("cost", 400) and aside("cost", 500)
+      and raised("2 things in the plain list were out of place and have been set aside"))
   packing.on = true
+
+  -- Something in the plain list that is not an entry can never be packed.
+  load_addon({ options = {}, records = { mended(3, 100), "not an entry", mended(5, 300) } })
+  fire("ADDON_LOADED", ADDON)
+  db = AuctionReceiptsDB
+  check("at load, something in the plain list that is not an entry is set aside, and the player is told",
+    next(db.records) == nil and #ns.Records() == 2 and aside(nil, "not an entry")
+      and raised("1 things in the plain list were out of place and have been set aside"))
+  check("it is not reported as an entry that could not be packed", #reported == 0)
+  load_addon(saved_again(db))
+  fire("ADDON_LOADED", ADDON)
+  check("after a reload it is still set aside, once, and nothing more is reported",
+    #(AuctionReceiptsDB.setAside or {}) == 1 and #ns.Records() == 2 and #reported == 0)
+
+  packing.fails = true
+  load_addon({ options = {}, records = { mended(3, 100), false, mended(5, 300) } })
+  fire("ADDON_LOADED", ADDON)
+  db = AuctionReceiptsDB
+  check("entries that cannot be packed still wait in the plain list when something beside them is set aside",
+    #db.records == 2 and db.records[1].cost == 100 and db.records[2].cost == 300
+      and #(db.setAside or {}) == 1 and db.setAside[1] == false
+      and raised("1 things in the plain list were out of place and have been set aside")
+      and raised("2 entries could not be packed and stay in the plain list"))
+  packing.fails = false
+
+  load_addon({ options = {}, records = { nil, mended(5, 300) } })
+  fire("ADDON_LOADED", ADDON)
+  check("an entry after a gap at the very start of the plain list is set aside too",
+    next(AuctionReceiptsDB.records) == nil and aside("cost", 300)
+      and raised("1 things in the plain list were out of place and have been set aside"))
+
+  -- The game's error handler fails as a delete reports what it set aside.
+  load_addon({ options = {}, records = { mended(3, 100), mended(4, 200) } })
+  fire("ADDON_LOADED", ADDON)
+  db = AuctionReceiptsDB
+  local packed = ns.Records()
+  db.records.note = "a hand edit"
+  local handler = geterrorhandler
+  geterrorhandler = function() return function() error("the error handler failed") end end
+  local reportedWell = pcall(ns.Delete, { packed[1] })
+  geterrorhandler = handler
+  check("a delete whose report fails has still gone through, and the record is read afresh after it",
+    not reportedWell and #ns.Records() == 1 and ns.Records()[1].cost == 200 and aside(nil, "a hand edit")
+      and db.records.note == nil)
+
+  -- Collecting what is out of place fails part way, as a fault in the game
+  -- could make it. Sorting numbers, which only the collecting does, is made
+  -- to fail for the moment.
+  local sort = table.sort
+  local function failing_sort(list, ...)
+    if type(list[1]) == "number" then
+      error("sorting failed")
+    end
+    return sort(list, ...)
+  end
+  load_addon({ options = {}, records = { mended(3, 100), mended(4, 200) } })
+  fire("ADDON_LOADED", ADDON)
+  db = AuctionReceiptsDB
+  ns.Record("repair", { cost = 300 })
+  db.records[3] = mended(6, 400)
+  local before, held = saved_again(db), ns.Records()
+  rawset(table, "sort", failing_sort)
+  local deleted = pcall(ns.Delete, { held[1], held[3] })
+  rawset(table, "sort", sort)
+  check("a delete that fails while collecting what is out of place leaves the months and the plain list as they were",
+    not deleted and same_values(db.months, before.months) and same_values(db.records, before.records)
+      and db.setAside == nil and #ns.Records() == 3)
+
+  local unpacked = { mended(3, 100), mended(4, 200), nil, mended(6, 400) }
+  load_addon({ options = {}, records = unpacked })
+  rawset(table, "sort", failing_sort)
+  fire("ADDON_LOADED", ADDON)
+  rawset(table, "sort", sort)
+  db = AuctionReceiptsDB
+  check("a load that fails while collecting what is out of place writes no month and leaves the plain list whole",
+    next(db.months) == nil and db.records == unpacked and unpacked[1].cost == 100 and unpacked[2].cost == 200
+      and unpacked[4].cost == 400 and db.setAside == nil and #ns.Records() == 2 and raised("sorting failed"))
 end
 
 -- A month's text that unpacks to something other than a clean list of
@@ -3123,6 +3410,12 @@ do
     #order == 4 and order[1].price == 900 and order[2].price == 700 and order[3].price == 100
       and order[4].price == 300)
   packing.on = true
+  local dated = { sold_at(noon(2026, 9, 3), 100), sold_at(nil, 900), sold_at(noon(2026, 10, 5), 300) }
+  local byDay, byMonth = select(2, ns.Totals(dated, ns.GROUPS[3])), select(2, ns.Totals(dated, ns.GROUPS[4]))
+  check("in totals by day and by month the entries with no time come after every date",
+    #byDay == 3 and byDay[1].name == "2026-10-05" and byDay[2].name == "2026-09-03"
+      and byDay[3].name == "unknown time" and byDay[3].gained == 900
+      and #byMonth == 3 and byMonth[1].name == "2026-10" and byMonth[3].name == "unknown time")
   -- The sales of the one item in entries, as the tally has them.
   local function tallied(entries)
     return (ns.Tally(entries)["Linen Cloth"] or { sold = {} }).sold

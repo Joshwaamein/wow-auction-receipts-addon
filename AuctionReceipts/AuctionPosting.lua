@@ -64,6 +64,13 @@ ns.On("AUCTION_HOUSE_AUCTION_CREATED", function()
   end
 end)
 
+-- The game says it refused a post. The refusal names no post, so it is
+-- taken to be for the newest one waiting, as a confirmation is. Left held,
+-- that post would be recorded on a later post's second confirmation.
+ns.On("AUCTION_HOUSE_POST_ERROR", function()
+  table.remove(held)
+end)
+
 ns.On("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", function(interaction)
   if interaction == Enum.PlayerInteractionType.Auctioneer then
     DropUnconfirmed()

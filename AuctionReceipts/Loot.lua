@@ -29,13 +29,52 @@ ns.On("UNIT_SPELLCAST_SENT", function(unit, target)
   lastCastTarget = target ~= "" and target or nil
 end)
 
+-- Whether the game hides a value from addons. Adding to such a value or
+-- comparing it raises an error, so this is asked first. A client without
+-- the game's function for it hides nothing.
+local function Hidden(value)
+  return issecretvalue ~= nil and issecretvalue(value)
+end
+
+-- Whether a value is not there at all. Asked this way because a hidden value
+-- cannot be tested or compared.
+local function Missing(value)
+  return not Hidden(value) and value == nil
+end
+
+-- Two amounts added up, where one that is not there counts as nothing. A
+-- hidden amount cannot be added to, so it is kept as the game gave it in
+-- place of the sum.
+local function Sum(a, b)
+  if Hidden(a) then
+    return a
+  elseif Hidden(b) then
+    return b
+  end
+  return (a or 0) + (b or 0)
+end
+
+-- How much of a share has left a slot between two looks at it. A hidden
+-- amount cannot be compared: one no longer in the slot has left whole, and
+-- one still there is taken not to have changed.
+local function Fallen(before, now)
+  if Missing(before) then
+    return 0
+  elseif Missing(now) then
+    return before
+  elseif Hidden(before) or Hidden(now) or now >= before then
+    return 0
+  end
+  return before - now
+end
+
 local function Describe(guid)
   local sourceType = SOURCE_TYPES[guid:match("^%a+")]
   local source = { sourceType = sourceType, sourceID = tonumber(guid:match(KIND_ID)) }
   if sourceType == "npc" then
     -- Journalator reads the name from a tooltip. This asks the game for it.
     local name = UnitNameFromGUID(guid)
-    source.source = not issecretvalue(name) and name ~= "" and name or nil
+    source.source = not Hidden(name) and name ~= "" and name or nil
   elseif sourceType == "object" then
     source.source = lastCastTarget
   elseif sourceType == "item" then
@@ -54,12 +93,12 @@ local function Shares(slot)
   local info = { GetLootSourceInfo(slot) }
   for index = 1, #info, 2 do
     -- Journalator allows for the game hiding what loot came from.
-    local guid = issecretvalue(info[index]) and "hidden" or info[index]
+    local guid = Hidden(info[index]) and "hidden" or info[index]
     described[guid] = described[guid] or Describe(guid)
-    if not amounts[guid] then
+    if Missing(amounts[guid]) then
       table.insert(order, guid)
     end
-    amounts[guid] = (amounts[guid] or 0) + info[index + 1]
+    amounts[guid] = Sum(amounts[guid], info[index + 1])
   end
   return amounts, order
 end
@@ -92,10 +131,17 @@ local function Begin(slot, contents)
 end
 
 -- Whether a slot holds more from anything than it was last seen to. Taking
--- loot only makes a slot smaller, so this is the loot of another window.
+-- loot only makes a slot smaller, so this is the loot of another window. A
+-- hidden amount cannot be compared: it counts as more only when the slot
+-- held nothing from that source before.
 local function Grown(held, amounts)
   for guid, amount in pairs(amounts) do
-    if amount > (held.left[guid] or 0) then
+    local before = held.left[guid]
+    if Missing(before) then
+      if Hidden(amount) or amount > 0 then
+        return true
+      end
+    elseif not Hidden(before) and not Hidden(amount) and amount > before then
       return true
     end
   end
@@ -106,10 +152,7 @@ end
 -- when the slot was last looked at.
 local function CountGone(held, amounts)
   for _, guid in ipairs(held.order) do
-    local before, now = held.left[guid] or 0, amounts[guid] or 0
-    if now < before then
-      held.gone[guid] = held.gone[guid] + before - now
-    end
+    held.gone[guid] = Sum(held.gone[guid], Fallen(held.left[guid], amounts[guid]))
   end
 end
 
@@ -130,7 +173,7 @@ local function LookAtSlot(slot, wholeWindow)
     return
   end
   for _, guid in ipairs(order) do
-    if not held.gone[guid] then
+    if Missing(held.gone[guid]) then
       held.gone[guid] = 0
       table.insert(held.order, guid)
     end
@@ -191,12 +234,12 @@ ns.On("LOOT_SLOT_CLEARED", function(slot)
   end
   slots[slot] = nil
   for _, guid in ipairs(held.order) do
-    local amount = held.gone[guid] + (held.left[guid] or 0)
+    local amount = Sum(held.gone[guid], held.left[guid])
     -- Something seen in the slot that was never seen to leave it gave nothing.
-    if amount > 0 then
+    if Hidden(amount) or amount > 0 then
       local loot = LootFrom(guid)
       if held.slotType == Enum.LootSlotType.Money then
-        loot.gold = loot.gold + amount
+        loot.gold = Sum(loot.gold, amount)
       elseif held.slotType == Enum.LootSlotType.Currency then
         table.insert(loot.currencies, { currencyID = held.currencyID, count = amount })
       else

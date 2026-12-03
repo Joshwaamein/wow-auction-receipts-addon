@@ -4,27 +4,33 @@
 
 local _, ns = ...
 
--- The mail most recently sent, and the gold most recently taken or charge
--- most recently paid. Each is held until the game answers.
-local sending, taking
--- When the take being held was asked for.
-local takeAsked = 0
+-- The mail most recently sent, held until the game answers.
+local sending
+-- The gold taken and the charges paid that the game has yet to answer, in
+-- the order they were asked for. Each keeps when it was asked for beside
+-- what will be recorded. Holding only the latest would lose a take when a
+-- second is made before the first is answered.
+local takes = {}
 
 -- How long, in seconds, the game is given to answer a take. A guess: the
 -- time an answer takes has not been measured in the game.
 local ANSWER_WAIT = 5
 
--- Forgets a take the game has left unanswered for longer than the wait, so
--- that it is not recorded on the answer to a later one. A take asked for
+-- Forgets the takes the game has left unanswered for longer than the wait,
+-- so that none is recorded on the answer to a later one. A take asked for
 -- moments ago is kept, since its answer may be on its way.
 local function ForgetUnanswered()
-  if taking and GetTime() - takeAsked > ANSWER_WAIT then
-    taking = nil
+  local waiting = {}
+  for _, held in ipairs(takes) do
+    if GetTime() - held.asked <= ANSWER_WAIT then
+      table.insert(waiting, held)
+    end
   end
+  takes = waiting
 end
 
 local function HoldTake(take)
-  taking, takeAsked = take, GetTime()
+  table.insert(takes, { asked = GetTime(), take = take })
 end
 
 local function Attachments()
@@ -83,18 +89,37 @@ hooksecurefunc("AutoLootMailItem", function(mailIndex)
   Take(mailIndex, true)
 end)
 
+-- The place of the oldest take an answer can be for. Taking an item reports
+-- its id and taking gold reports none, so a report with an id is not the
+-- answer to taking gold. Passing over such a take, and not dropping the
+-- answer, keeps a charge paid after it from being lost.
+local function OldestFor(itemID)
+  for index, held in ipairs(takes) do
+    if not (itemID and held.take.kind == "mailCollected") then
+      return index
+    end
+  end
+end
+
 ns.On("MAIL_SUCCESS", function(itemID)
-  -- Taking an item reports its id and taking gold reports none, so a report
-  -- with an id is not the answer to taking gold.
-  if not taking or (taking.kind == "mailCollected" and itemID) then
+  -- The game answers takes in the order they were asked for, so an answer
+  -- is for the oldest take still held that it can be for. One held past the
+  -- wait is forgotten first, so that this answer is not taken for its own.
+  ForgetUnanswered()
+  local index = OldestFor(itemID)
+  if not index then
     return
   end
-  ns.Record(taking.kind, taking)
-  taking = nil
+  local answered = table.remove(takes, index)
+  ns.Record(answered.take.kind, answered.take)
 end)
 
+-- The game refused a mail or a take and does not say which. The mail being
+-- sent is forgotten, and so is the oldest take still held.
 ns.On("MAIL_FAILED", function()
-  sending, taking = nil, nil
+  sending = nil
+  ForgetUnanswered()
+  table.remove(takes, 1)
 end)
 
 ns.On("MAIL_CLOSED", ForgetUnanswered)

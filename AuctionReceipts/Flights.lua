@@ -1,7 +1,7 @@
 -- Records the cost of a flight. Journalator counts a flight as taken when
 -- the flight map closes after a destination was picked. The game can refuse
 -- a pick and still close the map, so a flight with a cost is recorded only
--- once the character's gold is seen to have fallen.
+-- once the character is seen on the flight or its gold is seen to have fallen.
 
 local _, ns = ...
 
@@ -38,9 +38,24 @@ local function RecordPending()
   pending = nil
 end
 
--- Looks at the character's gold once the flight map has closed. A flight
--- that costs nothing moves no gold to wait for.
+-- Whether the game says the character is on a flight. A client without the
+-- function says nothing, and the gold is then the only proof.
+local function OnFlight()
+  return UnitOnTaxi ~= nil and UnitOnTaxi("player")
+end
+
+-- Looks for proof that the flight picked was taken. Being on the flight is
+-- proof whenever it is seen, since the game can report the gold late or not
+-- at all. A flight that costs nothing moves no gold to wait for.
 local function Settle()
+  if OnFlight() then
+    RecordPending()
+    return
+  end
+  -- The gold is only looked at once the flight map has closed.
+  if not pending.closed then
+    return
+  end
   -- Gold that moves long after the map closed is not the flight's.
   if GetTime() - pending.closed > PAY_WAIT then
     pending = nil
@@ -59,8 +74,13 @@ ns.On("PLAYER_INTERACTION_MANAGER_FRAME_HIDE", function(interaction)
   Settle()
 end)
 
-ns.On("PLAYER_MONEY", function()
-  if pending and pending.closed then
+local function SettlePending()
+  if pending then
     Settle()
   end
-end)
+end
+
+ns.On("PLAYER_MONEY", SettlePending)
+
+-- The game takes control of the character as a flight starts.
+ns.On("PLAYER_CONTROL_LOST", SettlePending)

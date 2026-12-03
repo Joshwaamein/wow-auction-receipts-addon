@@ -130,27 +130,32 @@ local function Strays(list)
   return strays
 end
 
--- Puts a rebuilt list in place of the plain list. A rebuild reads the list
--- up to its first gap, so what a damaged or hand-edited list holds beyond
--- that is set aside first and not lost.
-local function ReplacePlainList(rebuilt)
-  local saved = AuctionReceiptsDB
-  local strays = Strays(saved.records)
-  for _, value in ipairs(strays) do
+-- Sets aside what a rebuild of the plain list will not carry over. A rebuild
+-- reads the list up to its first gap and keeps only entries, so what a
+-- damaged or hand-edited list holds besides is set aside and not lost.
+local function SetAsideAll(values)
+  for _, value in ipairs(values) do
     SetAside(value)
   end
-  saved.records = rebuilt
-  if #strays > 0 then
-    Complain("%d things in the plain list were out of place and have been set aside.", #strays)
+end
+
+local function ReportSetAside(count)
+  if count > 0 then
+    Complain("%d things in the plain list were out of place and have been set aside.", count)
   end
 end
 
 -- Moves the entries waiting in the plain list into the text of their months.
 local function Fold()
   local saved = AuctionReceiptsDB
-  if not CanPack() or #saved.records == 0 then
+  -- Asked of the table itself: a list whose first place is empty can still
+  -- hold something further on.
+  if not CanPack() or next(saved.records) == nil then
     return
   end
+  -- All that can fail is done before anything saved is changed, so that a
+  -- failure leaves the record as it was.
+  local aside = Strays(saved.records)
   local grown = {}
   for _, record in ipairs(saved.records) do
     local month = MonthOf(record)
@@ -162,6 +167,10 @@ local function Fold()
         end
       end
       table.insert(grown[month], record)
+    else
+      -- Something that is not an entry can never be packed. Left waiting, it
+      -- would be reported at every load.
+      table.insert(aside, record)
     end
   end
   local texts = {}
@@ -171,15 +180,19 @@ local function Fold()
   local waiting = {}
   for _, record in ipairs(saved.records) do
     local month = MonthOf(record)
-    if not (month and texts[month]) then
+    if month and not texts[month] then
       table.insert(waiting, record)
     end
   end
+  SetAsideAll(aside)
   for month, text in pairs(texts) do
     saved.months[month], lists[month] = text, grown[month]
   end
-  ReplacePlainList(waiting)
+  saved.records = waiting
+  -- Raised before anything is reported, so that a report that fails cannot
+  -- leave the list of entries made before the change in use.
   revision = revision + 1
+  ReportSetAside(#aside)
   if #waiting > 0 then
     Complain("%d entries could not be packed and stay in the plain list.", #waiting)
   end
@@ -261,10 +274,11 @@ end
 
 -- Puts the entries that have joined the plain list since the last look on
 -- the end of the list already made. False, with nothing added, when one of
--- them has no time and so belongs at the front.
-local function Extend(waiting)
+-- them has no time and so belongs at the front. The list is read up to
+-- places, its first gap, as it is when every entry is put together afresh.
+local function Extend(waiting, places)
   local added = {}
-  for index = allWaiting + 1, #waiting do
+  for index = allWaiting + 1, places do
     local record = waiting[index]
     if type(record) == "table" then
       if not HasTime(record) then
@@ -286,11 +300,14 @@ end
 -- ones. After any other change to the record a new list is made.
 function ns.Records()
   local waiting = AuctionReceiptsDB.records
-  local onlyGrown = all and allRevision == revision and #waiting >= allWaiting
-  if not (onlyGrown and Extend(waiting)) then
+  -- Counted to the first gap, as a delete and a fresh list read it. The
+  -- length the language gives for a list with a gap can be past the gap.
+  local places = Places(waiting)
+  local onlyGrown = all and allRevision == revision and places >= allWaiting
+  if not (onlyGrown and Extend(waiting, places)) then
     all = Gather(waiting)
   end
-  allRevision, allWaiting = revision, #waiting
+  allRevision, allWaiting = revision, places
   return all
 end
 
@@ -330,6 +347,10 @@ function ns.Delete(entries)
     end
   end
   local waiting, removed = Without(saved.records)
+  -- Collected before anything saved is changed, so that a failure here
+  -- leaves the record as it was.
+  local strays = Strays(saved.records)
+  SetAsideAll(strays)
   for month, left in pairs(shrunk) do
     if texts[month] then
       saved.months[month], lists[month] = texts[month], left
@@ -337,7 +358,10 @@ function ns.Delete(entries)
       saved.months[month], lists[month] = nil, nil
     end
   end
-  ReplacePlainList(waiting)
+  saved.records = waiting
+  -- Raised before anything is reported, so that a report that fails cannot
+  -- leave the list of entries made before the delete in use.
   revision = revision + 1
+  ReportSetAside(#strays)
   return gone + removed
 end

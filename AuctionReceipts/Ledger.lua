@@ -72,9 +72,12 @@ function ns.Character(record)
   return type(realm) == "string" and realm ~= "" and name .. "-" .. realm or name
 end
 
+-- The name given to the group of entries with no time.
+local NO_TIME = "unknown time"
+
 -- When an entry was recorded, in the format given.
 function ns.When(record, format)
-  return type(record.time) == "number" and date(format, record.time) or "unknown time"
+  return type(record.time) == "number" and date(format, record.time) or NO_TIME
 end
 
 local function Gained(field)
@@ -216,6 +219,11 @@ function ns.Totals(entries, group)
     if group.byProfit and profitA ~= profitB then
       return profitA > profitB
     elseif group.newestFirst then
+      -- The entries with no time are no newer than any date. Their group's
+      -- name would sort above every date, so it is put last by hand.
+      if a.name == NO_TIME or b.name == NO_TIME then
+        return b.name == NO_TIME and a.name ~= NO_TIME
+      end
       return a.name > b.name
     end
     return a.name < b.name

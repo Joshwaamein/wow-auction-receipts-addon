@@ -15,13 +15,20 @@ give you, and your trades and mail with other players. A window shows the
 record with filters, profit and loss, and a CSV export, and item tooltips show
 what an item last sold and was bought for. It needs no other addon.
 
-Status: version 0.8.0. The tests pass. Twelve kinds of entry have been
+Status: version 0.9.0. The tests pass. Twelve kinds of entry have been
 recorded in the game: `repair`, `training`, `post`, `sell`, `buy`, `expired`,
 `flight`, `loot`, `quest`, `vendorSell`, `vendorBuy` and `mailSent`. Packed
 text the game saved decodes outside it. The amounts have not been compared
 with what happened in the game. The charts have been seen in the game. Not
 yet confirmed there: the other eight kinds, loot from a container, the
 auction house tab, the minimap button and the delete question.
+
+The code of version 0.9.0 has been tried in the game. A record made by
+version 0.8.0 loaded with its entries still there, and an expired auction, a
+vendor sale, a vendor purchase, a flight and a repair were each recorded
+once. Its other changes have only been run in the tests: what happens when
+the game refuses or never answers a request, the mending of damaged saved
+data, and the backup script.
 
 ## What it records
 
